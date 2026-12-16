@@ -20,3 +20,7 @@ The upstream private game-pack store is unavailable to this fork; do not supply,
 - Document all source changes and comply with AGPL distribution/source obligations.
 
 No existing private project is modified by this branch. No secrets are included. Do not mark any gate complete from a successful build alone.
+
+## CI activation
+
+Fork Android workflow verified active on 2026-12-17. Trigger the first baseline run with this documentation-only commit on the existing Android feature branch. Keep the upstream application and workflow unchanged. Record the run result before any implementation changes.
