@@ -24,7 +24,7 @@
         android:allowBackup="false"
         android:enableOnBackInvokedCallback="true"
         android:icon="@mipmap/icon"
-        android:label="CouchSubs"
+        android:label="JARVIS"
         android:largeHeap="true"
         android:theme="@style/Theme.CouchSubs"
         android:usesCleartextTraffic="true">

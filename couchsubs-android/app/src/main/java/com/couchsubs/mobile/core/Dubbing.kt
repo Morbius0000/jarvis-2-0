@@ -35,6 +35,19 @@ enum class DubbingOutput(val id: String) {
 /** Seslendirilecek bir cümle (Swift SpokenLine). */
 data class SpokenLine(val english: String, val turkish: String, val speaker: String? = null, val newTurn: Boolean = false) {
     companion object {
+        fun nativeTurkish(source: String): List<SpokenLine> {
+            var speaker: String? = null
+            return source.lineSequence().mapNotNull { raw ->
+                val line = raw.trim()
+                if (line.none { it.isLetter() }) return@mapNotNull null
+                val prefix = SpeakerPrefix.split(line)
+                val turn = line.first() in "-–—"
+                if (turn || prefix != null) speaker = prefix?.name
+                val text = prefix?.body ?: if (turn) line.drop(1).trim() else line
+                SpokenLine(source, text, speaker, turn && prefix == null)
+            }.toList()
+        }
+
         /**
          * Gösterilen satırın cümleleri: konuşan adı İngilizceden alınır ("ARTHUR: …"), Türkçedeki ad atılır; tireyle
          * başlayan satır yeni konuşmadır ("- Gidelim." / "- Bekle!").

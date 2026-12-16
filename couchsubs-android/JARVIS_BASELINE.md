@@ -24,3 +24,15 @@ No existing private project is modified by this branch. No secrets are included.
 ## CI activation
 
 Fork Android workflow verified active on 2026-12-17. Trigger the first baseline run with this documentation-only commit on the existing Android feature branch. Keep the upstream application and workflow unchanged. Record the run result before any implementation changes.
+
+## JARVIS 2.0 integration checkpoint
+
+The Android fork uses `io.jarvis.dubbing.v2`. Device TTS stays available. Native Turkish mode bypasses the translation engine. The existing provider uses `gpt-6-luna` with `reasoning_effort=none` as its default OpenAI model. Both cloud translation and professional live generation start disabled.
+
+Professional generation uses explicitly configured Voice IDs, a Keystore-protected API key, a session credit reservation and an app-private WAV archive. An ambiguous generation leaves a durable lock. Archive import accepts this archive format. The old JARVIS archive needs a compatibility check before migration. The provider metadata and dialogue endpoint still need account verification. No billable API requests were made.
+
+The selected plain-JVM regression suite passed 111 tests. This used Android SDK compile stubs, the real subtitle and voice code, and a small Services test stand-in. The full Gradle suite and native packaging are CI gates. Cloud returned HTTP 403 on the Gradle distribution and GitHub Actions API.
+
+The release workflow needs repository Actions secrets `JARVIS_ANDROID_KEYSTORE_BASE64`, `JARVIS_ANDROID_KEYSTORE_PASSWORD` and `JARVIS_ANDROID_KEY_ALIAS`. Keep an encrypted backup of the same key outside GitHub for future updates. The workflow checks the ARM64 Chiaki library and APK signature, then publishes the APK and SHA-256. The fork can build without upstream private game packs. The local game pack importer remains available.
+
+Device acceptance starts with Remote Play video and sound, native Turkish mode using device TTS, and locally imported packs. A separately authorized paid session should then verify Luna, one new ElevenLabs replik, and playback of that same WAV after restarting the app with live generation disabled.

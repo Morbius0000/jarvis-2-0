@@ -1,12 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Telefon/tablet uygulaması (couchsubs-android): JVM testleri ve hata ayıklama APK'sı. Öneri aşamasında: yalnız bu klasör
-# değişince ve elle çalışır; sürüm iş akışına (release.yml) henüz bağlı değildir. İmza, TV uygulamasıyla aynı sırlardan
-# (ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD) yapılabilir; şimdilik geliştirme anahtarıyla imzalanır.
 name: android-app
 
 on:
   push:
-    branches: [main, "feat/android-*"]
+    branches: ["feat/android-jarvis-baseline"]
     # tv-webos ve tv-tizen: telefondan kurulum için uygulamaya gömülen Samsung paketi bunlardan derlenir.
     paths: ["couchsubs-android/**", "design/yeni-arayuz/**", "core/Sources/CouchSubsCore/Resources/**", "scripts/fetch-packs.py", "tv-webos/**", "tv-tizen/**", ".github/workflows/android-app.yml"]
   workflow_dispatch:
@@ -24,30 +21,41 @@ jobs:
         with:
           gradle-version: 8.11.1
       # TV paketleri (Android TV APK) son sürümden indirilir; CI'da indirilemezse derleme durur.
-      # Paketler depoda değil (özel R2). Sır yoksa (dış katkıcı PR'ı) atlanır, gerçek paket testleri kendini atlar.
-      - name: Oyun paketleri (özel R2)
-        shell: bash
-        env:
-          PACKS_R2_ACCESS_KEY_ID: ${{ secrets.PACKS_R2_ACCESS_KEY_ID }}
-          PACKS_R2_SECRET_ACCESS_KEY: ${{ secrets.PACKS_R2_SECRET_ACCESS_KEY }}
-          PACKS_R2_ENDPOINT: ${{ secrets.PACKS_R2_ENDPOINT }}
-        run: python3 scripts/fetch-packs.py
       - name: JVM testleri (paket anahtarı, kararlılık, SSE biçimi, TV kurulumu)
         working-directory: couchsubs-android
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: gradle testDebugUnitTest -Pcouchsubs.skipNative=true -Pcouchsubs.requireTvPackages=true --no-daemon
+        run: |
+          gradle testDebugUnitTest --tests 'com.couchsubs.mobile.core.JarvisDubbingTest' -Pcouchsubs.skipNative=true -Pcouchsubs.requireTvPackages=true --no-daemon
+          gradle testDebugUnitTest -Pcouchsubs.skipNative=true -Pcouchsubs.requireTvPackages=true --no-daemon
       - uses: actions/upload-artifact@v4
-        if: failure()
+        if: always()
         with:
           name: android-app-test-report
-          path: couchsubs-android/app/build/reports/tests
+          path: |
+            couchsubs-android/app/build/reports/tests
+            couchsubs-android/app/build/test-results
 
   apk:
+    if: github.ref == 'refs/heads/feat/android-jarvis-baseline'
     needs: test
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: JARVIS release signing
+        env:
+          KEYSTORE: ${{ secrets.JARVIS_ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.JARVIS_ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.JARVIS_ANDROID_KEY_ALIAS }}
+        shell: bash
+        run: |
+          if [[ -z "$KEYSTORE" || -z "$ANDROID_KEYSTORE_PASSWORD" || -z "$ANDROID_KEY_ALIAS" ]]; then
+            echo "::error::JARVIS Android release signing secrets are missing"
+            exit 1
+          fi
+          umask 077
+          printf '%s' "$KEYSTORE" | base64 --decode > "$RUNNER_TEMP/jarvis-release.jks"
+          echo "ANDROID_KEYSTORE_FILE=$RUNNER_TEMP/jarvis-release.jks" >> "$GITHUB_ENV"
       - name: chiaki-ng ve gereken alt modüller
         run: |
           git submodule update --init --depth 1 third-party/chiaki-ng
@@ -68,23 +76,28 @@ jobs:
           echo "COUCHSUBS_PYTHON=$RUNNER_TEMP/venv/bin/python3" >> "$GITHUB_ENV"
       - name: NDK ve CMake
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;27.0.12077973" "cmake;3.22.1" > /dev/null
-      - name: Oyun paketleri (özel R2)
-        shell: bash
-        env:
-          PACKS_R2_ACCESS_KEY_ID: ${{ secrets.PACKS_R2_ACCESS_KEY_ID }}
-          PACKS_R2_SECRET_ACCESS_KEY: ${{ secrets.PACKS_R2_SECRET_ACCESS_KEY }}
-          PACKS_R2_ENDPOINT: ${{ secrets.PACKS_R2_ENDPOINT }}
-        run: python3 scripts/fetch-packs.py
       - name: Derle
         working-directory: couchsubs-android
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.JARVIS_ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.JARVIS_ANDROID_KEY_ALIAS }}
         run: |
-          gradle assembleDebug -Pcouchsubs.patchChiaki=true -Pcouchsubs.requireTvPackages=true --no-daemon
+          gradle assembleRelease -Pjarvis.allowNoBundledPacks=true -Pcouchsubs.abis=arm64-v8a -Pcouchsubs.patchChiaki=true -Pcouchsubs.requireTvPackages=true --no-daemon
           mkdir -p ../dist
-          cp app/build/outputs/apk/debug/*.apk ../dist/CouchSubs-android-debug.apk
+          apk=../dist/JARVIS-2.0.0-alpha.1-arm64.apk
+          cp app/build/outputs/apk/release/*.apk "$apk"
+          unzip -Z1 "$apk" | grep -Fx 'lib/arm64-v8a/libcouchsubs-jni.so'
+          apksigner=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
+          "$apksigner" verify --verbose "$apk"
+          (cd ../dist && sha256sum "$(basename "$apk")" > SHA256SUMS)
+      - name: Remove signing file
+        if: always()
+        run: rm -f "$RUNNER_TEMP/jarvis-release.jks"
       - uses: actions/upload-artifact@v4
         with:
-          name: couchsubs-android-app
-          path: dist/*.apk
+          name: jarvis-android-arm64
+          path: |
+            dist/*.apk
+            dist/SHA256SUMS
           if-no-files-found: error

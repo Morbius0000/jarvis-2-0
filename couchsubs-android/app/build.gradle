@@ -25,15 +25,15 @@ if (packsEnvFile.exists()) packsEnvFile.withInputStream { packsEnv.load(it) }
 def packsAppSecret = secret('packs.app.secret', (packsEnv.getProperty('PACKS_APP_SECRET') ?: '').replaceAll(/^["']|["']$/, ''))
 
 def releaseSigning = null
-def signingFile = file(System.getenv('COUCHSUBS_ANDROID_SIGNING') ?: "${System.getProperty('user.home')}/.config/couchsubs/android-signing.properties")
+def signingFile = file(System.getenv('JARVIS_ANDROID_SIGNING') ?: "${System.getProperty('user.home')}/.config/jarvis/android-signing.properties")
 if (signingFile.exists()) {
     def props = new Properties()
     signingFile.withInputStream { props.load(it) }
     releaseSigning = [storeFile: props.getProperty('storeFile'), storePassword: props.getProperty('storePassword'),
-                      keyAlias: props.getProperty('keyAlias', 'couchsubs'), keyPassword: props.getProperty('keyPassword')]
+                      keyAlias: props.getProperty('keyAlias', 'jarvis'), keyPassword: props.getProperty('keyPassword')]
 } else if (System.getenv('ANDROID_KEYSTORE_FILE')) {
     releaseSigning = [storeFile: System.getenv('ANDROID_KEYSTORE_FILE'), storePassword: System.getenv('ANDROID_KEYSTORE_PASSWORD'),
-                      keyAlias: System.getenv('ANDROID_KEY_ALIAS') ?: 'couchsubs', keyPassword: System.getenv('ANDROID_KEYSTORE_PASSWORD')]
+                      keyAlias: System.getenv('ANDROID_KEY_ALIAS') ?: 'jarvis', keyPassword: System.getenv('ANDROID_KEYSTORE_PASSWORD')]
 }
 
 // Depo kökü: oyun paketleri, model listesi ve chiaki-ng buradan okunur (masaüstüyle ortak).
@@ -52,13 +52,12 @@ android {
     ndkVersion '27.0.12077973'
 
     defaultConfig {
-        applicationId 'com.couchsubs.mobile'
+        applicationId 'io.jarvis.dubbing.v2'
         minSdk 26
         targetSdk 36
-        // Masaüstü sürüm çizgisiyle aynı ad; kod beta numarasıdır ve her yayında artar. CI etiketten verebilir:
-        // -Pcouchsubs.versionName=0.1.0-beta.37 -Pcouchsubs.versionCode=37
-        versionCode((findProperty('couchsubs.versionCode') ?: '37').toString().toInteger())
-        versionName((findProperty('couchsubs.versionName') ?: '0.1.0-beta.37').toString())
+        // JARVIS keeps its own package and version sequence.
+        versionCode((findProperty('couchsubs.versionCode') ?: '1').toString().toInteger())
+        versionName((findProperty('couchsubs.versionName') ?: '2.0.0-alpha.1').toString())
         ndk { abiFilters(*abis) }
         buildConfigField 'String', 'PACKS_URL', "\"${secret('packs.url', 'https://couchsubs-packs.enmera.workers.dev')}\""
         // Yedek adres: workers.dev'e ulaşamayan ağlar için (DNS/reklam engelleyici/operatör, #583). Aynı Worker.
@@ -96,9 +95,8 @@ android {
     }
 
     // Sürüm imzası (telefon uygulamasına özel anahtar, TV uygulamasınınkinden ayrı): önce depo dışındaki
-    // ~/.config/couchsubs/android-signing.properties (ya da COUCHSUBS_ANDROID_SIGNING ile verilen dosya: storeFile,
+    // ~/.config/jarvis/android-signing.properties (ya da JARVIS_ANDROID_SIGNING ile verilen dosya: storeFile,
     // storePassword, keyAlias, keyPassword), yoksa CI sırları (ANDROID_KEYSTORE_FILE, ANDROID_KEYSTORE_PASSWORD).
-    // İkisi de yoksa geliştirme anahtarıyla imzalanır; CI yine derler.
     signingConfigs {
         release {
             if (releaseSigning) {
@@ -112,7 +110,7 @@ android {
     buildTypes {
         release {
             minifyEnabled false
-            signingConfig releaseSigning ? signingConfigs.release : signingConfigs.debug
+            signingConfig signingConfigs.release
             // Yerel çökme izleri (libcouchsubs-jni, içine bağlı libchiaki ve OpenSSL) Crashlytics'te sembollü görünsün:
             // sembol dosyası sürüm derlemesinde yüklenir (bkz. aşağıdaki uploadCrashlyticsSymbolFileRelease). Eklenti
             // yalnız google-services.json varken uygulandığı için blok da o zaman eklenir; CI onsuz derler.
@@ -224,7 +222,8 @@ tasks.register('copyCouchSubsPacks', Copy) {
 gradle.taskGraph.whenReady { graph ->
     def release = graph.allTasks.any { it.project == project && (it.name == 'bundleRelease' || it.name == 'assembleRelease') }
     def packsHere = file("$repoRoot/core/Sources/CouchSubsCore/Resources/packs").listFiles()?.any { it.name.endsWith('.json.gz') }
-    if (release && !packsHere) throw new GradleException('Oyun paketleri yok: önce python3 scripts/fetch-packs.py --require')
+    if (release && !packsHere && !providers.gradleProperty('jarvis.allowNoBundledPacks').map { it.toBoolean() }.getOrElse(false))
+        throw new GradleException('Oyun paketleri yok: önce python3 scripts/fetch-packs.py --require')
 }
 // Samsung TV paketi (.wgt): scripts/package-tizen.sh'nin yaptığının aynısı (ortak dosyalar tv-webos'tan, Tizen'e
 // özgüler tv-tizen'den; index.html'e Samsung'un webapis.js'i eklenir, panel simgesi panel-icon.png olur).

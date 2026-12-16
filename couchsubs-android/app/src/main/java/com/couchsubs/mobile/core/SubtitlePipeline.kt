@@ -58,6 +58,7 @@ class SubtitlePipeline(
     companion object {
         /** [ShownPair.origin]: satır çevrilmeden aslıyla gösterildi (ünlem, [Interjection]). */
         const val ORIGINAL = "aslı"
+        const val NATIVE_TURKISH = "Türkçe kaynak"
         /**
          * Aramanın sonucundan sonra süzgecin kullanacağı telefon ve yeni ıska sayısı: bulunduysa o (sayaç sıfırlanır);
          * açık telefon ([shown]) bulunamadıysa [GamePhoneTracker.MISS_GRACE] arama boyunca son yeri kalır, sonra null.
@@ -483,6 +484,8 @@ class SubtitlePipeline(
     @Volatile var showSpeakerNames: () -> Boolean = { true }
     /** Hedef dil Türkçe: yüksek güvenle Türkçe olan satır ([TurkishText.isSure]) çevirmene gönderilmez (#289). */
     @Volatile var skipsTurkish = true
+    var nativeTurkish: () -> Boolean = { false }
+    var publishesTurkishSource = false
     /** Hiçbir pakette bulunmayan kararlı satır (ortak havuz için). */
     @Volatile var onPackMissed: ((String) -> Unit)? = null
     /** Altyazı alanında okunan blok sahne yazısı sayılıp atıldı (nedeni; [GamePhoneHint], Mac/iPhone ve Windows ile aynı). */
@@ -838,7 +841,7 @@ class SubtitlePipeline(
      * Kendi altyazımız ve telefon yazısı hiçbir zaman gönderilmez (Mac/iPhone, Windows ile aynı).
      */
     private fun watchSilence(raw: Reading, stages: List<Pair<String, List<TextLine>>>, area: TextBox): (() -> Unit)? {
-        if (packOnly()) return null
+        if (packOnly() || nativeTurkish()) return null
         val candidate = silence.due(raw.lines.map { it.text }, now()) ?: return null
         val key = TextMatch.normalize(candidate)
         fun holds(lines: List<TextLine>) = lines.any { line ->
@@ -869,6 +872,7 @@ class SubtitlePipeline(
             if (isPackedFragment(source, pending.source) && Rereads.allLinesCovered(source, pending.source)
                 && Rereads.score(source) <= pending.score) return null
         }
+        if (nativeTurkish()) return null
         val lookup = packLookup ?: return null
         return lookup(source) ?: SpeakerPrefix.split(source)?.let { lookup(it.body) }
     }
@@ -1034,7 +1038,7 @@ class SubtitlePipeline(
             return true
         }
         val excerpt = if (source.length > 120) source.take(120) + "…" else source
-        val target = skipsTurkish && TurkishText.looksTurkish(source)
+        val target = !publishesTurkishSource && !nativeTurkish() && skipsTurkish && TurkishText.looksTurkish(source)
         val note = when {
             target -> "\"$excerpt\" → zaten Türkçe, çevrilmedi"
             settled.isTargetFragment(source, box) ->
@@ -1140,6 +1144,9 @@ class SubtitlePipeline(
         lastSent = Sent(source, Rereads.score(source), now())
         // Türkçe satır (harfleri bozulmuş da olsa) pakette aranmaz: paket anahtarları İngilizcedir; PS5'in Türkçe menü
         // satırı ("Yakin zamanda olu...") paketteki bozuk bir parçayla eşleşip "Yakın zamanda öldü." gösteriliyordu.
+        if (nativeTurkish() || (publishesTurkishSource && skipsTurkish && TurkishText.looksTurkish(source))) {
+            return showOriginal(request, NATIVE_TURKISH)
+        }
         if (skipsTurkish && TurkishText.looksTurkish(source)) {
             remember(request.number, source, null)
             settled.settle(source, box, target = true, shown = false, time = now(), loose = true)
@@ -1272,13 +1279,14 @@ class SubtitlePipeline(
      * ayara göre); motor "Hey!"i her seferinde başka çeviriyordu (#1576). Seslendirilmez (köken [ORIGINAL]). Mac/iPhone ve
      * Windows (showOriginal / ShowOriginal) aynı.
      */
-    private fun showOriginal(request: Request): (() -> Unit)? {
+    private fun showOriginal(request: Request, origin: String = ORIGINAL): (() -> Unit)? {
         waiting.clear()
         val source = request.source
         val shownText = present(SpeakerPrefix.split(source)?.body ?: source, request)
         remember(request.number, source, shownText)
         settled.settle(source, request.box, target = false, shown = true, time = now())
-        onLog?.invoke("#${request.number} \"${excerpt(source)}\" → ünlem, aslı gösterildi")
+        val description = if (origin == ORIGINAL) "ünlem" else origin
+        onLog?.invoke("#${request.number} \"${excerpt(source)}\" → $description, aslı gösterildi")
         lastShown = request.number
         send(shownText, source, 15000, request.box, revisesShown(source))
         lastShownSource = source
@@ -1286,7 +1294,7 @@ class SubtitlePipeline(
         val total = totalMs(request)
         measureStages(request, null, null)
         countSource(TranslationSources.ORIGINAL, null, source)
-        return { shown?.invoke(ShownPair(source, shownText, ORIGINAL, null, request.ocrMs, null, total)) }
+        return { shown?.invoke(ShownPair(source, shownText, origin, null, request.ocrMs, null, total)) }
     }
 
     private fun restore(source: String, box: TextBox?): (() -> Unit)? {

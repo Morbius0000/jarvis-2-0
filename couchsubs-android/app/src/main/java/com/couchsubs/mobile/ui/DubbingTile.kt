@@ -45,7 +45,18 @@ fun DubbingTile() {
     }
     Tile(Modifier.fillMaxWidth()) {
         SwitchRow(stringResource(R.string.dubbing_title), stringResource(R.string.dubbing_enable), enabled) {
-            enabled = it; settings.dubbingEnabled = it; if (!it) Services.dubberIfCreated?.stop()
+            enabled = it
+            settings.dubbingEnabled = it
+            if (!it) Services.dubberIfCreated?.let { dubber ->
+                dubber.professional.stop()
+                dubber.stop()
+            }
+        }
+        var nativeTurkish by remember { mutableStateOf(settings.nativeTurkishDubbing) }
+        SwitchRow("Türkçe altyazıdan dublaj", "Kaynak zaten Türkçeyse çeviri motorunu atla.", nativeTurkish) {
+            nativeTurkish = it
+            settings.nativeTurkishDubbing = it
+            Services.dubberIfCreated?.stop()
         }
         Caption(stringResource(R.string.dubbing_setup))
         if (enabled) {
@@ -70,6 +81,7 @@ fun DubbingTile() {
                 TileLabel(stringResource(R.string.dubbing_characters))
                 for (name in names) VoiceRow(displayName(name), cast.assignments.getValue(name)) { save(cast.also { c -> c.assign(it, name) }) }
             }
+            ProfessionalDubbingSettings()
         }
     }
 }

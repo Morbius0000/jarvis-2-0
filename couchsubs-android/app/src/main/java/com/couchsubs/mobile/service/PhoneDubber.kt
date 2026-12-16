@@ -2,9 +2,14 @@
 package com.couchsubs.mobile.service
 
 import android.content.Context
+import android.media.AudioAttributes
+import android.media.MediaPlayer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.util.Log
+import com.couchsubs.mobile.Services
+import com.couchsubs.mobile.core.ProfessionalVoice
+import com.couchsubs.mobile.core.VoiceArchive
 import com.couchsubs.mobile.core.DubbingOutput
 import com.couchsubs.mobile.core.DubbingVoice
 import com.couchsubs.mobile.core.SpokenLine
@@ -12,9 +17,11 @@ import com.couchsubs.mobile.core.SubtitleServer
 import com.couchsubs.mobile.core.VoiceCast
 import java.io.File
 import java.util.Locale
+import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -26,7 +33,21 @@ import java.util.concurrent.atomic.AtomicInteger
 class PhoneDubber(context: Context) {
     private val appContext = context.applicationContext
     private val worker = Executors.newSingleThreadExecutor { Thread(it, "CouchSubs dubbing").apply { isDaemon = true } }
+    private val voiceWorker = voiceQueue("JARVIS voice preparation")
+    private val voicePlayer = voiceQueue("JARVIS voice playback")
     private val generation = AtomicInteger()
+    private val playerLock = Any()
+    private var player: MediaPlayer? = null
+    val voiceArchive = VoiceArchive(File(appContext.filesDir, "JarvisVoice/v1"))
+    private val voiceBudget = appContext.getSharedPreferences("jarvis-voice-budget", Context.MODE_PRIVATE)
+    val professional = ProfessionalVoice(
+        voiceArchive,
+        ElevenLabsVoice({ Services.settings.secrets.get("elevenlabs") }) { first, complete ->
+            Log.d(TAG, "professional first_audio_ms=$first generation_ms=$complete")
+        },
+        { voiceBudget.getBoolean("pending", false) },
+        { value -> voiceBudget.edit().putBoolean("pending", value).commit() },
+    )
     private val ready = CountDownLatch(1)
     @Volatile private var turkish = false
     private val done = java.util.concurrent.ConcurrentHashMap<String, CountDownLatch>()
@@ -68,6 +89,26 @@ class PhoneDubber(context: Context) {
 
     fun speak(lines: List<SpokenLine>, castJson: String?, output: DubbingOutput) {
         if (lines.isEmpty()) return
+        if (Services.settings.professionalDubbing) {
+            val number = generation.get()
+            for (line in lines.takeLast(BACKLOG)) {
+                voiceWorker.execute {
+                    if (generation.get() != number) return@execute
+                    val request = Services.settings.professionalRequest(line) ?: return@execute
+                    val started = android.os.SystemClock.elapsedRealtime()
+                    val wav = professional.audio(request) { generation.get() == number } ?: return@execute
+                    val readyAt = android.os.SystemClock.elapsedRealtime()
+                    if (generation.get() != number) return@execute
+                    voicePlayer.execute {
+                        if (generation.get() == number) {
+                            Log.d(TAG, "professional prepare_ms=${readyAt - started} playback_queue_ms=${android.os.SystemClock.elapsedRealtime() - readyAt}")
+                            playProfessional(number, wav, output)
+                        }
+                    }
+                }
+            }
+            return
+        }
         stop()
         val number = generation.get()
         val queue = lines.takeLast(BACKLOG)
@@ -91,12 +132,61 @@ class PhoneDubber(context: Context) {
     }
 
     fun stop() {
-        generation.incrementAndGet()
+        synchronized(playerLock) {
+            generation.incrementAndGet()
+            player?.release()
+            player = null
+        }
+        voiceWorker.queue.clear()
+        voicePlayer.queue.clear()
         runCatching { tts.stop() }
         done.values.forEach { it.countDown() }
         done.clear()
         server?.stopSpeech()
     }
+
+    private fun playProfessional(number: Int, wav: ByteArray, output: DubbingOutput) {
+        val duration = VoiceArchive.durationMs(wav) ?: return
+        if (output == DubbingOutput.TV) {
+            synchronized(playerLock) {
+                if (generation.get() != number) return
+                server?.sendSpeech(wav, duration)
+            }
+            sleepUnlessStopped(number, duration + 250L)
+            return
+        }
+        val file = runCatching { File.createTempFile("jarvis-voice-", ".wav", appContext.cacheDir) }.getOrNull() ?: return
+        try {
+            file.writeBytes(wav)
+            synchronized(playerLock) {
+                if (generation.get() != number) return
+                player = MediaPlayer().apply {
+                    setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+                }
+                player?.apply {
+                    setDataSource(file.path)
+                    prepare()
+                    start()
+                }
+            }
+            sleepUnlessStopped(number, duration + 100L)
+        } catch (_: Exception) {
+            // A local playback error must not resubmit the generation request.
+        } finally {
+            synchronized(playerLock) {
+                if (generation.get() == number) {
+                    player?.release()
+                    player = null
+                }
+            }
+            file.delete()
+        }
+    }
+
+    private fun voiceQueue(name: String) =
+        ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS, ArrayBlockingQueue(BACKLOG),
+            { job -> Thread(job, name).apply { isDaemon = true } }, ThreadPoolExecutor.DiscardOldestPolicy())
 
     private fun run(number: Int, lines: List<SpokenLine>, output: DubbingOutput) {
         if (!ready.await(5, TimeUnit.SECONDS)) return
@@ -134,8 +224,8 @@ class PhoneDubber(context: Context) {
     }
 
     private fun sleepUnlessStopped(number: Int, milliseconds: Long) {
-        val until = System.currentTimeMillis() + milliseconds
-        while (generation.get() == number && System.currentTimeMillis() < until) Thread.sleep(50)
+        val until = android.os.SystemClock.elapsedRealtime() + milliseconds
+        while (generation.get() == number && android.os.SystemClock.elapsedRealtime() < until) Thread.sleep(50)
     }
 
     companion object {

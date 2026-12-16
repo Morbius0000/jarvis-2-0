@@ -1047,6 +1047,8 @@ class TranslationService : Service() {
             subtitleServer, { detector.menu || regionWatcher?.mapRecentlyRead == true }, { diag(it) })
         menuSender = held
         pipeline =SubtitlePipeline(translator, held).apply {
+            nativeTurkish = { settings.nativeTurkishDubbing }
+            publishesTurkishSource = true
             // GTA 6'nın altyazısı beyazdır: telefon bulunamasa da sohbet balonları (açık zeminde koyu yazı) altyazı olmaz.
             lightInkGame = playsGta6
             // Paketler hiç kullanılmıyorsa nedeni kaynak özetinde bir kez (oyun dili İngilizce değil, ayar kapalı; CS-23K2TN).
@@ -1062,7 +1064,7 @@ class TranslationService : Service() {
             // Yarım ya da bozuk okuma hemen çevrilmez; aynı satırın en iyi okuması çevrilir (Windows ve iPhone ile aynı).
             holdReadings = true
             // "Yalnızca Oyun Paketi" (#1431): paketler bu oturumda açıksa ve ayar açıksa; deneme modunda kapalı (Mac ile aynı).
-            packOnly = { packTitles != null && settings.usesPackOnlySubtitles }
+            packOnly = { !settings.nativeTurkishDubbing && packTitles != null && settings.usesPackOnlySubtitles }
             applyWaits(settings.misreadWaitMs, settings.partialWaitMs)
             echo = com.couchsubs.mobile.core.SubtitleEcho.shared
             packLookup = { text ->
@@ -1105,10 +1107,17 @@ class TranslationService : Service() {
                 LiveState.shown(pair, pair.packId?.let { packTitles?.get(it) ?: it })
                 // Türkçe dublaj (iPhone ve masaüstüyle aynı): yeni altyazının cümleleri telefonun Türkçe sesiyle okunur. Aslıyla
                 // gösterilen ünlem ("Hey!", #1576) seslendirilmez (iPhone ve masaüstünde de konuşma gitmez).
-                if (settings.dubbingEnabled && pair.origin != com.couchsubs.mobile.core.SubtitlePipeline.ORIGINAL) Services.dubber.apply {
-                    server = this@TranslationService.server
-                    onCastChanged = { json -> settings.dubbingCast = json }
-                }.speak(com.couchsubs.mobile.core.SpokenLine.of(pair.source, pair.translation), settings.dubbingCast, settings.dubbingOutput)
+                if (settings.dubbingEnabled && pair.origin != SubtitlePipeline.ORIGINAL) {
+                    val lines = if (pair.origin == SubtitlePipeline.NATIVE_TURKISH) {
+                        com.couchsubs.mobile.core.SpokenLine.nativeTurkish(pair.source)
+                    } else {
+                        com.couchsubs.mobile.core.SpokenLine.of(pair.source, pair.translation)
+                    }
+                    Services.dubber.apply {
+                        server = this@TranslationService.server
+                        onCastChanged = { json -> settings.dubbingCast = json }
+                    }.speak(lines, settings.dubbingCast, settings.dubbingOutput)
+                }
                 if (replacement == null) {
                     // Paketler kapalıyken satır pakette yalnız oyunu tanımak için aranır (#1443; PlayedGame.noteLine). Paketler
                     // ilk kez burada açılır; bellek yetmezse bu oturumda bir daha denenmez.
@@ -1963,8 +1972,27 @@ class TranslationService : Service() {
 
     /** Çevrimiçi motor seçilip anahtarı girildiyse o, hatada yerel motor; yoksa null. */
     /** Seçili motor; deneme modunda motor çeviremezse örnek satırların hazır çevirisi ([DemoTranslator]). */
-    private fun engineTranslator(free: TextTranslator): TextTranslator =
-        (onlineTranslator(free) ?: free).let { if (demo) DemoTranslator(it) else it }
+    private fun engineTranslator(free: TextTranslator): TextTranslator {
+        val engine = settings.engine
+        val online = onlineTranslator(free)
+        val routed = object : TextTranslator {
+            private fun current(): TextTranslator = if (settings.engine == engine &&
+                (engine == EngineChoice.LOCAL || settings.paidTranslationEnabled)) online ?: free else free
+
+            override fun translate(text: String): String =
+                if (settings.nativeTurkishDubbing) text else current().translate(text)
+
+            override fun translateAll(texts: List<String>): List<String> =
+                if (settings.nativeTurkishDubbing) texts else current().translateAll(texts)
+
+            override val translatesTogether: Boolean get() = !settings.nativeTurkishDubbing && current().translatesTogether
+            override fun cachedTranslation(text: String): String? =
+                if (settings.nativeTurkishDubbing) text else current().cachedTranslation(text)
+
+            override fun noteSpeaker(name: String) { if (!settings.nativeTurkishDubbing) current().noteSpeaker(name) }
+        }
+        return if (demo) DemoTranslator(routed) else routed
+    }
 
     private fun onlineTranslator(free: TextTranslator): TextTranslator? =
         onlineEngine(free)?.also { online ->
@@ -1991,9 +2019,15 @@ class TranslationService : Service() {
                 glossary = glossaryInUse)
         }
         val key = settings.apiKey(engine)?.takeIf { it.isNotBlank() } ?: return null
+        val guardedHttp = com.couchsubs.mobile.translation.Http { method, url, headers, body, timeout ->
+            if (settings.nativeTurkishDubbing || !settings.paidTranslationEnabled || settings.engine != engine) {
+                throw java.io.InterruptedIOException("Cloud translation disabled")
+            }
+            com.couchsubs.mobile.translation.Http.Default.send(method, url, headers, body, timeout)
+        }
         return when (engine) {
             EngineChoice.FREE -> null
-            EngineChoice.DEEPL -> DeepLTranslator(key, free, cache = cache(DeepLTranslator.ENGINE_ID), glossary = glossaryInUse,
+            EngineChoice.DEEPL -> DeepLTranslator(key, free, http = guardedHttp, cache = cache(DeepLTranslator.ENGINE_ID), glossary = glossaryInUse,
                 playedGame = { packs?.scopeTitle })
             else -> {
                 val provider = when (engine) {
@@ -2004,7 +2038,7 @@ class TranslationService : Service() {
                 }
                 // Seçilen model (Ayarlar); dakikalık hakkı da modelin kendi sınırıdır (RequestBudget.shared).
                 val model = AiModel.selected(aiModels()[provider.id].orEmpty(), settings.aiModel(provider)) ?: return null
-                AiTranslator(provider, key, model, free, cache = cache(AiTranslator.engineId(provider, model)),
+                AiTranslator(provider, key, model, free, http = guardedHttp, cache = cache(AiTranslator.engineId(provider, model)),
                     // Kararlı oyun (GameSense.current), son eşleşen paket değil: tek satır adı başka oyuna geçirmez (#27).
                     playedGame = { PlayedGame.sense.current?.name }, instruction = { settings.aiInstruction },
                     paidTier = provider == AiProvider.GEMINI && settings.geminiPaidTier,
@@ -2217,7 +2251,10 @@ class TranslationService : Service() {
         addressWatcher?.stop()
         addressWatcher = null
         Services.onLocalPacksChanged = null
-        Services.dubberIfCreated?.stop()
+        Services.dubberIfCreated?.let { dubber ->
+            dubber.professional.stop()
+            dubber.stop()
+        }
         Services.dubberIfCreated?.server = null
         if (startedAt > 0) settings.lastSessionMs = System.currentTimeMillis() - startedAt
         if (startedAt > 0) Telemetry.event(Telemetry.SESSION_STOP, "seconds" to (System.currentTimeMillis() - startedAt) / 1000,

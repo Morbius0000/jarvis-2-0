@@ -427,6 +427,14 @@ class AppSettings(context: Context) : AreaStore {
         get() = prefs.getBoolean("fastSubtitleDetection", false)
         set(value) = prefs.edit().putBoolean("fastSubtitleDetection", value).apply()
 
+    var nativeTurkishDubbing: Boolean
+        get() = prefs.getBoolean("dubbing.nativeTurkish", false)
+        set(value) = prefs.edit().putBoolean("dubbing.nativeTurkish", value).apply()
+
+    var paidTranslationEnabled: Boolean
+        get() = prefs.getBoolean("translation.paidEnabled", false)
+        set(value) = prefs.edit().putBoolean("translation.paidEnabled", value).apply()
+
     /** "Çeviriyi Türkçe seslendir" (Türkçe dublaj; Mac/iPhone settings.dubbing.enabled); varsayılan kapalı. */
     var dubbingEnabled: Boolean
         get() = prefs.getBoolean("dubbing.enabled", false)
@@ -436,6 +444,28 @@ class AppSettings(context: Context) : AreaStore {
     var dubbingOutput: com.couchsubs.mobile.core.DubbingOutput
         get() = com.couchsubs.mobile.core.DubbingOutput.of(prefs.getString("dubbing.output", null))
         set(value) = prefs.edit().putString("dubbing.output", value.id).apply()
+
+    var professionalDubbing: Boolean
+        get() = prefs.getBoolean("dubbing.professional", false)
+        set(value) = prefs.edit().putBoolean("dubbing.professional", value).apply()
+
+    var professionalModel: String
+        get() = prefs.getString("dubbing.professional.model", null) ?: "eleven_v4_turbo"
+        set(value) = prefs.edit().putString("dubbing.professional.model", value).apply()
+
+    var professionalProfiles: String
+        get() = prefs.getString("dubbing.professional.profiles", null) ?: "{}"
+        set(value) = prefs.edit().putString("dubbing.professional.profiles", value).apply()
+
+    var professionalAssignments: String
+        get() = prefs.getString("dubbing.professional.assignments", null) ?: "{}"
+        set(value) = prefs.edit().putString("dubbing.professional.assignments", value).apply()
+
+    fun professionalRequest(line: com.couchsubs.mobile.core.SpokenLine): com.couchsubs.mobile.core.VoiceRequest? {
+        return com.couchsubs.mobile.core.ProfessionalVoiceProfiles.request(
+            line, professionalModel, professionalProfiles, professionalAssignments
+        )
+    }
 
     /** Karakter sesleri (JSON, bkz. VoiceCast.toJson). */
     var dubbingCast: String?

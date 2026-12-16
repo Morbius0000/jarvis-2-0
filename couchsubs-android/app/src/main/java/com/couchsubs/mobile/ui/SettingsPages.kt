@@ -695,6 +695,11 @@ private fun EngineTile(settings: AppSettings, onEngine: (EngineChoice) -> Unit =
     }
     Tile(Modifier.fillMaxWidth()) {
         SettingUnit(stringResource(R.string.ss_engine), stringResource(R.string.ss_engine_note)) {}
+        var paidTranslation by remember { mutableStateOf(settings.paidTranslationEnabled) }
+        SwitchRow("Çevrimiçi çeviriye izin ver", "Seçili sağlayıcı ücret uygulayabilir.", paidTranslation) {
+            paidTranslation = it
+            settings.paidTranslationEnabled = it
+        }
         Segmented(listOf(stringResource(R.string.engine_free_short), "DeepL", "Gemini", stringResource(R.string.engine_other)), segment) { index ->
             choose(when (index) {
                 0 -> EngineChoice.FREE
@@ -753,6 +758,16 @@ private fun EngineTile(settings: AppSettings, onEngine: (EngineChoice) -> Unit =
                     aiRejection = null
                     keyNote = null
                     scope.launch {
+                        if (!settings.paidTranslationEnabled || settings.nativeTurkishDubbing) {
+                            val stored = withContext(Dispatchers.IO) { settings.storeApiKey(choice, typed) }
+                            checking = false
+                            if (engine == choice) {
+                                saved = stored
+                                keyNotStored = !stored
+                                if (stored) key = ""
+                            }
+                            return@launch
+                        }
                         val logName = choice.aiProvider?.id ?: "deepl"
                         Backend.breadcrumb("API anahtarı testi başladı: $logName")
                         var deepL: KeyCheck.DeepLUsage? = null
