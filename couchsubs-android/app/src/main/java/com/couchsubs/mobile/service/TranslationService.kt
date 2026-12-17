@@ -1073,6 +1073,8 @@ class TranslationService : Service() {
             echoPaused = { detector.menu }
             // Yarım ya da bozuk okuma hemen çevrilmez; aynı satırın en iyi okuması çevrilir (Windows ve iPhone ile aynı).
             holdReadings = true
+            rapidDubbingQueue = { settings.dubbingEnabled && settings.professionalDubbing && settings.rapidDialogueCapture }
+            onDubbingTranslationDrop = { count -> Services.dubber.liveStats.translationDrop(count) }
             // "Yalnızca Oyun Paketi" (#1431): paketler bu oturumda açıksa ve ayar açıksa; deneme modunda kapalı (Mac ile aynı).
             packOnly = { !settings.nativeTurkishDubbing && packTitles != null && settings.usesPackOnlySubtitles }
             applyWaits(settings.misreadWaitMs, settings.partialWaitMs)

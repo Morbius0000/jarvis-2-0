@@ -456,6 +456,8 @@ class SubtitlePipeline(
      * açık). Telefon uygulaması açar; kapalıyken her kararlı okuma hemen çevrilir.
      */
     @Volatile var holdReadings = false
+    @Volatile var rapidDubbingQueue: () -> Boolean = { false }
+    @Volatile var onDubbingTranslationDrop: ((Int) -> Unit)? = null
     /**
      * "Yalnızca Oyun Paketi" (#1431, [PackOnlyMode]): pakette eşleşmeyen okuma motora gitmez, bekletilmez; ekrandaki
      * altyazı temizlenir. Altyazı bölgesine düşen tabela ve menü satırları diyalog arasında görünmesin. Sessizlik bekçisi
@@ -667,7 +669,8 @@ class SubtitlePipeline(
             (if (listed) Reading.Empty else remembered).subtitleBlock(area, subtitleBand, notices = { block ->
                 edge.add(Reading(block.lines.map { it.copy(box = it.box?.placedIn(area)) }))
             }, age = { stickyRows.unchangedMs(it, readAt) }, stale = { block -> staleTexts += block.lines.map { it.text } },
-                darkInk = if (darkInkStyle.isGameStyle) null else darkInk) { block, reason ->
+                darkInk = if (darkInkStyle.isGameStyle) null else darkInk,
+                 rapidDialogue = if (rapidDialogue && !reused) ({ block -> RapidDialoguePolicy.accepts(block, area, nativeTurkish()) }) else null) { block, reason ->
                 sceneMemory.remember(block.lines.map { it.text }, reason, readAt)
                 if (reason == InkTone.REASON) darkBlocks += block
                 logSceneText(block.text, reason)
@@ -1005,6 +1008,7 @@ class SubtitlePipeline(
         val hasWaiting = waiting.any { it.session == session && !it.superseded && !it.abandoned && !late(it) }
         if (!replaced && !hasWaiting) return
         current.abandoned = true
+        if (rapidDubbingQueue()) onDubbingTranslationDrop?.invoke(1)
         worker?.interrupt()
     }
 
@@ -1178,7 +1182,11 @@ class SubtitlePipeline(
             // Aynı cümlenin eski okuması sırada bekliyorsa çıkar; sıra dolduysa en eski bekleyen atlanır.
             waiting.removeAll { TextMatch.isRevision(source, it.source) && !TextMatch.isLooseGrowth(it.source, source) }
             waiting.add(request)
-            while (waiting.size > MAX_WAITING) waiting.removeAt(0)
+            val capacity = if (rapidDubbingQueue()) 12 else MAX_WAITING
+            while (waiting.size > capacity) {
+                waiting.removeAt(0)
+                if (rapidDubbingQueue()) onDubbingTranslationDrop?.invoke(1)
+            }
             // Süren çeviri bu cümlenin yarım okumasınınsa (daktilo efekti) sonucu gösterilmez; tamamı sıradan çevrilir.
             if (!current.superseded && !current.abandoned && current.session == session && TextMatch.isLooseGrowth(source, current.source)) current.superseded = true
         }
@@ -1343,7 +1351,9 @@ class SubtitlePipeline(
                 Thread.interrupted()
                 // Ekrandan çoktan kalkmış satır çevrilmez; çevirisi zaten gösterilmeyecekti.
                 val time = now()
+                val before = waiting.size
                 waiting.removeAll { it.session != session || isLate(it, time) }
+                if (rapidDubbingQueue() && before > waiting.size) onDubbingTranslationDrop?.invoke(before - waiting.size)
                 val next = if (waiting.isEmpty()) null else waiting.removeAt(0)
                 inFlight = next
                 if (next == null) return

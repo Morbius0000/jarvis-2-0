@@ -49,7 +49,8 @@ class LiveDubbingStats {
                         val prepared: Int, val played: Int, val skipped: Int, val failed: Int,
                         val hud: Int, val lastIssue: String,
                         val smartFresh: Int = 0, val smartReused: Int = 0,
-                        val bufferedFrames: Int = 0, val recoveredFrames: Int = 0, val droppedFrames: Int = 0)
+                        val bufferedFrames: Int = 0, val recoveredFrames: Int = 0, val droppedFrames: Int = 0,
+                        val translationDropped: Int = 0)
     private var value = Snapshot(0,0,0,0,0,0,0,0,0,"")
     @Synchronized fun snapshot() = value
     @Synchronized fun smartOcr(reused: Boolean) {
@@ -63,6 +64,9 @@ class LiveDubbingStats {
     @Synchronized fun bufferTake(recovered: Boolean, dropped: Int) {
         value = value.copy(recoveredFrames = value.recoveredFrames + if (recovered) 1 else 0,
             droppedFrames = value.droppedFrames + dropped)
+    }
+    @Synchronized fun translationDrop(count: Int) {
+        if (count > 0) value = value.copy(translationDropped = value.translationDropped + count)
     }
     @Synchronized fun frame() { value = value.copy(frames = value.frames + 1) }
     @Synchronized fun pair() { value = value.copy(pairs = value.pairs + 1) }

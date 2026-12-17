@@ -370,6 +370,7 @@ class Reading(lines: List<TextLine>) {
         area: TextBox, band: SubtitleBand? = null, notices: ((Reading) -> Unit)? = null,
         age: ((String) -> Long?)? = null, stale: ((Reading) -> Unit)? = null,
         darkInk: ((TextBox) -> Boolean)? = null,
+        rapidDialogue: ((Reading) -> Boolean)? = null,
         dropped: ((Reading, String) -> Unit)? = null,
     ): Reading {
         if (lines.isEmpty() || lines.any { it.box == null }) return if (isActionLabel) Empty else this
@@ -381,8 +382,10 @@ class Reading(lines: List<TextLine>) {
         val blocks = lineBlocks(lines, area).map { block -> block.map { lines[it] } }
         // Tabela, tişört, plaka gibi sahne yazısı ([SceneText]) altyazı alanına düşse de altyazı değildir.
         val candidates = blocks.flatMap { withoutSignLines(it) }.map { Reading(it) }.filter { block ->
-            if (block.isMenu || block.isActionLabel) return@filter false
+            val trusted = rapidDialogue?.invoke(block) == true
+            if (block.isMenu || (block.isActionLabel && !trusted)) return@filter false
             val reason = SceneText.reason(block, area, band, darkInk) ?: return@filter true
+            if (trusted && reason == SceneText.MIDDLE_REASON) return@filter true
             dropped?.invoke(block, reason)
             false
         }.filter { block ->

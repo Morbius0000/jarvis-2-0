@@ -264,6 +264,7 @@ internal fun ProfessionalDubbingSettings() {
     Text(transport)
     Text("Kare tamponu: alınan ${stats.bufferedFrames} · OCR'a aktarılan ${stats.recoveredFrames} · süre/kapasite nedeniyle çıkarılan ${stats.droppedFrames}")
     Text("Bekleyen ses (tahmini/ölçülen): ${dubber.pendingSpeechMs() / 1000.0} sn")
+    Text("Çeviri kuyruğundan çıkarılan: ${stats.translationDropped}")
     Text("Hızlı replik OCR: gerçek okuma ${stats.smartFresh} · birebir kare yeniden kullanımı ${stats.smartReused}")
     Text("Yazılı OCR kareleri: ${stats.frames} · Altyazı kayıtları: ${stats.pairs} · HUD filtreleri: ${stats.hud}")
     Text("Ses istekleri: ${stats.offered} · Kuyruğa alınan: ${stats.queued} · Hazırlanan: ${stats.prepared} · Oynatılan: ${stats.played}")

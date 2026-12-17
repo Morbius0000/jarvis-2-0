@@ -20,7 +20,7 @@ internal object RapidDialoguePolicy {
         val body = (speaker?.body ?: line.text).trim().trimStart('-', '–', '—').trim()
         if (body.isBlank() || OcrNoise.looksGarbled(body)) return false
         val center = (box.left + box.right) / 2
-        if (speaker == null && center !in .35.. .65) return false
+        if (speaker == null && (center !in 0.38..0.62 || (box.top + box.bottom) / 2 < 0.65)) return false
         val word = body.trimEnd('.', '!', '?', '…').lowercase(if (native) Locale.forLanguageTag("tr-TR") else Locale.ROOT)
         if (word in (if (native) tr else en)) return true
         // Named, high-confidence, complete short dialogue; no generic one-frame

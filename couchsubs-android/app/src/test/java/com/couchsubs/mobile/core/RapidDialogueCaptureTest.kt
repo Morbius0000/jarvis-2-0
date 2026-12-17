@@ -37,12 +37,17 @@ class RapidDialogueCaptureTest {
         val area = TextBox(0.0,0.0,1.0,1.0)
         fun reading(s: String, c: Float = .98f, box: TextBox = TextBox(.4,.8,.6,.9)) =
             Reading(listOf(TextLine(s, box, confidence=c)))
-        assertTrue(RapidDialoguePolicy.accepts(reading("Al"), area, true))
+        assertFalse(RapidDialoguePolicy.accepts(reading("Al"), area, true))
+        assertTrue(RapidDialoguePolicy.accepts(reading("Al!"), area, true))
         assertTrue(RapidDialoguePolicy.accepts(reading("No"), area, false))
         assertTrue(RapidDialoguePolicy.accepts(reading("Kaç!"), area, true))
         assertFalse(RapidDialoguePolicy.accepts(reading("32 m"), area, true))
-        assertFalse(RapidDialoguePolicy.accepts(reading("Al", .4f), area, true))
-        assertFalse(RapidDialoguePolicy.accepts(reading("Al", box=TextBox(.0,.0,.1,.1)), area, true))
+        assertFalse(RapidDialoguePolicy.accepts(reading("Al!", .4f), area, true))
+        assertFalse(RapidDialoguePolicy.accepts(reading("Al!", box=TextBox(.0,.0,.1,.1)), area, true))
+        assertTrue(RapidDialoguePolicy.accepts(reading("NO"), area, false))
+        val uppercase = reading("NO")
+        assertTrue(uppercase.subtitleBlock(area).lines.isEmpty())
+        assertEquals("NO", uppercase.subtitleBlock(area, rapidDialogue = { RapidDialoguePolicy.accepts(it, area, false) }).text)
         assertFalse(RapidDialoguePolicy.accepts(reading("Ayarlar"), area, true))
     }
     @Test fun stableGatePreservesDefaultAndAcceptsTrustedTwoLetters() {
