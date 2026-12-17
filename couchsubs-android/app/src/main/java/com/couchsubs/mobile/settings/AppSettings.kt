@@ -431,6 +431,10 @@ class AppSettings(context: Context) : AreaStore {
         get() = prefs.getBoolean("dubbing.nativeTurkish", false)
         set(value) = prefs.edit().putBoolean("dubbing.nativeTurkish", value).apply()
 
+    var nativePromptDubbing: Boolean
+        get() = prefs.getBoolean("dubbing.nativePrompts", false)
+        set(value) = prefs.edit().putBoolean("dubbing.nativePrompts", value).apply()
+
     var paidTranslationEnabled: Boolean
         get() = prefs.getBoolean("translation.paidEnabled", false)
         set(value) = prefs.edit().putBoolean("translation.paidEnabled", value).apply()

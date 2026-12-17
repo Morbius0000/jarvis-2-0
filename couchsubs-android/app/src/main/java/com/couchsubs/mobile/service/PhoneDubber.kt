@@ -152,6 +152,9 @@ class PhoneDubber(context: Context) {
         }
     }
 
+    fun recoverProfessional(request: VoiceRequest): Boolean =
+        professional.recoverAfterReview { elevenLabs.checkConnection(request) }
+
     fun checkProfessionalConnection(request: VoiceRequest?): String = try {
         elevenLabs.checkConnection(request)
     } catch (error: VoiceFailure) {

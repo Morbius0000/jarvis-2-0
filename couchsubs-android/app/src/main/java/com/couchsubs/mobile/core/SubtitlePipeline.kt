@@ -982,6 +982,7 @@ class SubtitlePipeline(
         !holdReadings -> 0
         Rereads.looksMisread(source) -> maxOf(0, packWait)
         Rereads.looksComplete(source) -> 0
+        nativeTurkish() -> cleanWait.coerceIn(0, 100)
         else -> maxOf(0, cleanWait)
     }
 

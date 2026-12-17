@@ -109,6 +109,28 @@ class JarvisDubbingTest {
         assertEquals(1, provider.posts)
     }
 
+    @Test fun recoveryRequiresVerifiedReviewAndDoesNotRestartOrSpend() {
+        var pending = true
+        val provider = Fake()
+        val service = ProfessionalVoice(VoiceArchive(folders.newFolder()), provider, { pending }, { pending = it; true })
+        assertFalse(service.enable(100))
+        assertFalse(service.recoverAfterReview { throw VoiceFailure("quota check failed") })
+        assertTrue(service.state().uncertain)
+        assertTrue(service.recoverAfterReview { })
+        assertFalse(service.state().uncertain)
+        assertFalse(service.state().enabled)
+        assertEquals(0, provider.quotes)
+        assertEquals(0, provider.posts)
+        assertTrue(service.enable(100))
+    }
+
+    @Test fun recoveryDoesNotClearMarkerWhenPersistenceFails() {
+        val service = ProfessionalVoice(VoiceArchive(folders.newFolder()), Fake(), { true }, { false })
+        assertFalse(service.recoverAfterReview { })
+        assertTrue(service.state().uncertain)
+        assertFalse(service.enable(100))
+    }
+
     @Test fun nativeTurkishSeparatesTwoSpeakersAndKeepsWordsUnchanged() {
         val lines = SpokenLine.nativeTurkish("Aloy: Dur!\nErend: Neden?")
         assertEquals(listOf("Aloy", "Erend"), lines.map { it.speaker })

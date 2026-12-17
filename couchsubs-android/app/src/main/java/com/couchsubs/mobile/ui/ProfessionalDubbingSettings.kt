@@ -43,6 +43,14 @@ internal fun ProfessionalDubbingSettings() {
     var status by remember { mutableStateOf("") }
     var testing by remember { mutableStateOf(false) }
     var confirmPreview by remember { mutableStateOf<Pair<VoiceRequest, Int>?>(null) }
+    var confirmRecovery by remember { mutableStateOf<VoiceRequest?>(null) }
+    var readPrompts by remember { mutableStateOf(settings.nativePromptDubbing) }
+    if (settings.nativeTurkishDubbing) {
+        SwitchRow("Kısa oyun komutlarını seslendir", "Türkçe okuma alanındaki Al, Topla, Yerdekini al gibi kısa komutları da oku. Yeni sesler kredi kullanabilir.", readPrompts) {
+            settings.nativePromptDubbing = it
+            readPrompts = it
+        }
+    }
     val example = "Merhaba. Bu, JARVIS Türkçe ses denemesidir."
     fun stop() {
         dubber.professional.stop()
@@ -171,7 +179,33 @@ internal fun ProfessionalDubbingSettings() {
     }
     GhostButton("Ücretli seslendirmeyi durdur") { stop() }
     Text("Ayrılan tahmini kredi ${state.reserved} · Kalan ${state.remaining}")
-    if (state.uncertain) Text("Belirsiz sağlayıcı isteği var. Yeni ücretli istekler durduruldu.")
+    if (state.uncertain) {
+        Text("Belirsiz sağlayıcı isteği var. Yeni ücretli istekler durduruldu.")
+        SecondaryButton("Hesabı doğrula ve kilidi kaldır", enabled = stored && !testing && sample != null) {
+            confirmRecovery = sample
+        }
+    }
+    confirmRecovery?.let { request ->
+        AlertDialog(
+            onDismissRequest = { confirmRecovery = null },
+            title = { Text("Kredi güvenlik kilidini kaldır") },
+            text = { Text("ElevenLabs hesap ve API anahtarı kullanımını kontrol ettiysen ve önceki isteğin ücretlendirilmiş olabileceğini kabul ediyorsan devam et. Yalnız ücretsiz hesap/model/ses denetimi yapılır. Önceki ücret iade edilmez, ses isteği otomatik tekrarlanmaz ve ücretli oturum kendiliğinden açılmaz.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmRecovery = null
+                    testing = true
+                    scope.launch {
+                        try {
+                            val recovered = withContext(Dispatchers.IO) { dubber.recoverProfessional(request) }
+                            status = if (recovered) "Kilit kaldırıldı. İstersen yeni kredi sınırlı oturum başlat." else "Kilit kaldırılamadı. Hesabı ve Voice ID'yi kontrol et."
+                            state = dubber.professional.state()
+                        } finally { testing = false }
+                    }
+                }) { Text("Kontrol ettim, kilidi kaldır") }
+            },
+            dismissButton = { TextButton(onClick = { confirmRecovery = null }) { Text("Vazgeç") } },
+        )
+    }
     GhostButton("WAV arşivini dışa aktar") { export.launch("jarvis-wav.zip") }
     GhostButton("WAV arşivini içe aktar") { import.launch(arrayOf("application/zip", "application/octet-stream")) }
     state.issue?.let { Text(it) }

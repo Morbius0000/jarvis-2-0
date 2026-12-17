@@ -518,6 +518,7 @@ class TranslationService : Service() {
     @Volatile private var menuSender: com.couchsubs.mobile.core.MenuHeldSender? = null
     private var lastSignature = 0L
     private var lastReading = com.couchsubs.mobile.core.Reading.Empty
+    private val nativePrompts = com.couchsubs.mobile.core.NativePromptTracker()
     @Volatile private var lastOcrMs: Int? = null
     /** Süren altyazı okumasının başladığı an (hattın saatiyle); okuma yokken 0. */
     @Volatile private var readStartedAt = 0L
@@ -1040,6 +1041,7 @@ class TranslationService : Service() {
             }
         }
         reader = SubtitleReader(settings.sourceLanguage)
+        nativePrompts.reset()
         // Ekranda menü varken altyazı bekletilir; menü kapanınca bekletilen konuşma satırı gönderilir (#1240). Ek alanlar
         // haritanın yazısını okuduysa da harita menü sayılır (RegionWatcher.mapRecentlyRead, #1735): yer adları altyazıya
         // karışmaz.
@@ -1257,7 +1259,8 @@ class TranslationService : Service() {
             // hattının da sonucudur, telefon kare iş parçacığında ikinci kez aranmaz ([GamePhoneTracker.unaided], CS-5KWE5M).
             offerGamePhone(frame)
             // Okuma saniyede en çok 5 kez, telefon ısınınca daha seyrek (ReadPace; iPhone ile aynı).
-            if (!reading.get() && com.couchsubs.mobile.core.ReadPace.waitMs(now, lastRead.takeIf { it > 0 }, thermal) == 0L) {
+            if (!reading.get() && com.couchsubs.mobile.core.ReadPace.waitMs(now, lastRead.takeIf { it > 0 }, thermal,
+                    live = settings.dubbingEnabled && (settings.nativeTurkishDubbing || settings.fastSubtitleDetection)) == 0L) {
                 val area = region
                 // Karenin geldiği an: gecikme buradan TV'ye gidene kadar ölçülür (hattın saatiyle).
                 val capturedAt = com.couchsubs.mobile.core.monotonicClock()
@@ -1935,7 +1938,7 @@ class TranslationService : Service() {
             val current = pipeline ?: return
             // Bekleme ayarları çeviri sürerken de değişebilir (Ayarlar'daki kaydırıcılar); her karede güncel değer uygulanır.
             current.applyWaits(settings.misreadWaitMs, settings.partialWaitMs)
-            val maxReuse = if (settings.fastSubtitleDetection) FAST_MAX_REUSE else DEFAULT_MAX_REUSE
+            val maxReuse = if (settings.fastSubtitleDetection || (settings.dubbingEnabled && settings.nativeTurkishDubbing)) FAST_MAX_REUSE else DEFAULT_MAX_REUSE
             val reused = pixels.signature == lastSignature && reusedReads < maxReuse
             reusedReads = if (reused) reusedReads + 1 else 0
             val started = com.couchsubs.mobile.core.monotonicClock()
@@ -1945,7 +1948,19 @@ class TranslationService : Service() {
             lastSignature = pixels.signature
             lastReading = result
             lastOcrMs = ocrMs
-            current.process(result, area.box,
+            // Native interaction prompts intentionally bypass the dialogue-only HUD filter, but only on
+            // explicit opt-in, within the selected OCR region, and never when dialogue or a menu is present.
+            val promptsOn = settings.nativeTurkishDubbing && settings.nativePromptDubbing && settings.dubbingEnabled
+            val dialogueReading = if (promptsOn) com.couchsubs.mobile.core.Reading(result.lines.filterNot {
+                com.couchsubs.mobile.core.NativePromptTracker.command(it.text) != null
+            }) else result
+            if (promptsOn && !reused) {
+                val command = nativePrompts.observe(result.lines.map { it.text }, started,
+                    blocked = detector.menu || unconfirmed || dialogueReading.lines.any { row -> row.text.any { it.isLetter() } })
+                if (command != null) Services.dubber.speak(
+                    listOf(com.couchsubs.mobile.core.SpokenLine(command, command)), settings.dubbingCast, settings.dubbingOutput)
+            } else if (!promptsOn) nativePrompts.reset()
+            current.process(dialogueReading, area.box,
                 com.couchsubs.mobile.core.RegionSignature.of(pixels.nv21, pixels.width, pixels.height),
                 capturedAt, ocrMs, phone, reused = reused,
                 darkInk = com.couchsubs.mobile.core.InkTone.sampler(pixels.gray),

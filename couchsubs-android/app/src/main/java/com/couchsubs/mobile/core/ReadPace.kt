@@ -11,6 +11,7 @@ package com.couchsubs.mobile.core
  */
 object ReadPace {
     const val BASE_INTERVAL_MS = 200L
+    const val LIVE_INTERVAL_MS = 125L
     const val HOT_INTERVAL_MS = 500L
     const val CRITICAL_INTERVAL_MS = 1000L
 
@@ -22,9 +23,10 @@ object ReadPace {
     }
 
     /** Sonraki okumaya kalan süre (ms); 0 ise hemen okunur. [last]: son okumanın başladığı an (yoksa null). Saat geri gittiyse beklenmez. */
-    fun waitMs(now: Long, last: Long?, thermal: Int): Long {
+    fun waitMs(now: Long, last: Long?, thermal: Int, live: Boolean = false): Long {
         if (last == null || now < last) return 0
-        return maxOf(0L, intervalMs(thermal) - (now - last))
+        val interval = if (live && thermal == 0) LIVE_INTERVAL_MS else intervalMs(thermal)
+        return maxOf(0L, interval - (now - last))
     }
 
     /**

@@ -188,6 +188,38 @@ class ProfessionalVoice(
 
     fun state(): State = synchronized(lock) { State(enabled, limit, reserved, pending() && !busy, issue) }
 
+    /** Explicit acknowledgement only, after a successful metadata-only check.
+     * A recovery never submits audio, refunds credits, or starts a paid session. */
+    fun recoverAfterReview(verify: () -> Unit): Boolean {
+        val ticket = synchronized(lock) {
+            if (busy || enabled || !pending()) return false
+            busy = true
+            generation
+        }
+        try {
+            verify()
+            return synchronized(lock) {
+                if (ticket != generation || enabled || !pending()) return@synchronized false
+                if (!writePending(false)) {
+                    issue = "Güvenlik kaydı kaldırılamadı."
+                    return@synchronized false
+                }
+                limit = 0
+                reserved = 0
+                issue = null
+                true
+            }
+        } catch (error: VoiceFailure) {
+            report(error.userMessage)
+            return false
+        } catch (_: Exception) {
+            report("Hesap doğrulanamadı; güvenlik kilidi korundu.")
+            return false
+        } finally {
+            synchronized(lock) { busy = false }
+        }
+    }
+
     fun audio(request: VoiceRequest, stillNeeded: () -> Boolean = { true }): ByteArray? =
         render(request, previewLimit = null, stillNeeded, null)
 
