@@ -33,6 +33,8 @@ internal fun ProfessionalDubbingSettings() {
     val scope = rememberCoroutineScope()
     val resolver = LocalContext.current.contentResolver
     var state by remember { mutableStateOf(dubber.professional.state()) }
+    var stats by remember { mutableStateOf(dubber.liveStats.snapshot()) }
+    var depth by remember { mutableStateOf(dubber.liveQueueDepth()) }
     var secret by remember { mutableStateOf("") }
     var stored by remember { mutableStateOf(!settings.secrets.get("elevenlabs").isNullOrEmpty()) }
     var model by remember { mutableStateOf(settings.professionalModel) }
@@ -81,6 +83,8 @@ internal fun ProfessionalDubbingSettings() {
     LaunchedEffect(dubber) {
         while (true) {
             state = dubber.professional.state()
+            stats = dubber.liveStats.snapshot()
+            depth = dubber.liveQueueDepth()
             delay(500)
         }
     }
@@ -122,6 +126,11 @@ internal fun ProfessionalDubbingSettings() {
     Segmented(listOf("1.00x", "1.05x", "1.10x", "1.15x"), speeds.indexOf(speed).coerceAtLeast(0)) {
         speed = speeds[it]
         settings.professionalPlaybackPercent = speed
+    }
+    var adaptive by remember { mutableStateOf(settings.adaptiveDubbingSpeed) }
+    SwitchRow("Akıllı konuşma hızı", "Replik birikirse temel hızdan 1.25x'e kadar çıkar. Sakin konuşmada temel hız korunur.", adaptive) {
+        settings.adaptiveDubbingSpeed = it
+        adaptive = it
     }
     Text("Yeni ve arşivdeki sesler için; ek ElevenLabs kredisi kullanılmaz. TV çıkışı değişmez.")
     VoiceProfilePicker(profiles[profile]) { profile = it }
@@ -229,6 +238,13 @@ internal fun ProfessionalDubbingSettings() {
             dismissButton = { TextButton(onClick = { confirmRecovery = null }) { Text("Vazgeç") } },
         )
     }
+    TileLabel("Canlı dublaj tanılama (uygulama açılışından beri)")
+    Text("Yazılı OCR kareleri: ${stats.frames} · Altyazı kayıtları: ${stats.pairs} · HUD filtreleri: ${stats.hud}")
+    Text("Ses istekleri: ${stats.offered} · Kuyruğa alınan: ${stats.queued} · Hazırlanan: ${stats.prepared} · Oynatılan: ${stats.played}")
+    Text("Bekleyen hazırlık: ${depth.first} · Bekleyen oynatma: ${depth.second}")
+    Text("Atlanan/iptal: ${stats.skipped} · Aşama hataları: ${stats.failed}")
+    if (stats.lastIssue.isNotBlank()) Text("Son sorun: ${stats.lastIssue}")
+    Text("Kare sayısı replik sayısı değildir. Oynatma ve hazırlama hataları aynı replikte görülebilir. TV için oynatma, gönderim anlamındadır.")
     GhostButton("WAV arşivini dışa aktar") { export.launch("jarvis-wav.zip") }
     GhostButton("WAV arşivini içe aktar") { import.launch(arrayOf("application/zip", "application/octet-stream")) }
     state.issue?.let { Text(it) }

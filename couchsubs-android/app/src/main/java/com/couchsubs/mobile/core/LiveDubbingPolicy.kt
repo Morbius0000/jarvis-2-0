@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+package com.couchsubs.mobile.core
+
+/** Capture never waits for a paid request. Old unsubmitted work expires before spending. */
+object LiveDubbingPolicy {
+    const val PREPARATION_CAPACITY = 24
+    const val PLAYBACK_CAPACITY = 3
+    const val MAX_UNSUBMITTED_AGE_MS = 20_000L
+
+    fun expired(ageMs: Long): Boolean = ageMs >= MAX_UNSUBMITTED_AGE_MS
+
+    /** Pitch-preserving playback rate; not a change to the provider request or WAV identity. */
+    fun speed(basePercent: Int, adaptive: Boolean, pending: Int, ageMs: Long): Float {
+        val base = basePercent.coerceIn(100, 115)
+        if (!adaptive) return base / 100f
+        val target = when {
+            pending >= 5 || ageMs >= 10_000 -> 125
+            pending >= 3 || ageMs >= 6_000 -> 120
+            pending >= 2 || ageMs >= 4_000 -> 115
+            pending >= 1 -> 110
+            else -> base
+        }
+        return maxOf(base, target) / 100f
+    }
+
+    // Narrow native Turkish HUD exclusions: leave named dialogue and ordinary short utterances intact.
+    private val distance = Regex("^\\s*\\d+(?:[.,]\\d+)?\\s*(?:m|km)\\s*$", RegexOption.IGNORE_CASE)
+    private val tutorial = Regex("\\b(?:R[123]|L[123]|[xX]|[△○□×])\\s+ile\\s+basılı\\s+tutarak\\b", RegexOption.IGNORE_CASE)
+    private val uiLabels = setOf("son hikâye noktasında yeniden doğ", "son hikaye noktasında yeniden doğ",
+        "geçiş yapma aracı", "hızlı seyahat (ücretsiz)")
+    fun isHud(text: String): Boolean {
+        val clean = text.trim()
+        if (SpeakerPrefix.split(clean) != null) return false
+        return distance.matches(clean) || tutorial.containsMatchIn(clean) ||
+            clean.lowercase(java.util.Locale.forLanguageTag("tr-TR")) in uiLabels
+    }
+}
+
+/** Process-lifetime counters; no subtitle content or secrets retained. */
+class LiveDubbingStats {
+    data class Snapshot(val frames: Int, val pairs: Int, val offered: Int, val queued: Int,
+                        val prepared: Int, val played: Int, val skipped: Int, val failed: Int,
+                        val hud: Int, val lastIssue: String)
+    private var value = Snapshot(0,0,0,0,0,0,0,0,0,"")
+    @Synchronized fun snapshot() = value
+    @Synchronized fun frame() { value = value.copy(frames = value.frames + 1) }
+    @Synchronized fun pair() { value = value.copy(pairs = value.pairs + 1) }
+    @Synchronized fun offered() { value = value.copy(offered = value.offered + 1) }
+    @Synchronized fun queued() { value = value.copy(queued = value.queued + 1) }
+    @Synchronized fun prepared() { value = value.copy(prepared = value.prepared + 1) }
+    @Synchronized fun played() { value = value.copy(played = value.played + 1) }
+    @Synchronized fun hud(count: Int) { value = value.copy(hud = value.hud + count) }
+    @Synchronized fun skip(reason: String, count: Int = 1) {
+        if (count > 0) value = value.copy(skipped = value.skipped + count, lastIssue = reason)
+    }
+    @Synchronized fun fail(reason: String) { value = value.copy(failed = value.failed + 1, lastIssue = reason) }
+}

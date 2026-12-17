@@ -1118,6 +1118,7 @@ class TranslationService : Service() {
                         com.couchsubs.mobile.core.SpokenLine.of(pair.source, pair.translation)
                     }
                     Services.dubber.apply {
+                        if (settings.professionalDubbing) liveStats.pair()
                         server = this@TranslationService.server
                         onCastChanged = { json -> settings.dubbingCast = json }
                     }.speak(lines, settings.dubbingCast, settings.dubbingOutput)
@@ -1953,11 +1954,16 @@ class TranslationService : Service() {
             lastSignature = pixels.signature
             lastReading = result
             lastOcrMs = ocrMs
+            if (!reused && result.lines.isNotEmpty() && settings.dubbingEnabled && settings.professionalDubbing) {
+                Services.dubber.liveStats.frame()
+            }
             // Native interaction prompts intentionally bypass the dialogue-only HUD filter, but only on
             // explicit opt-in, within the selected OCR region, and never when dialogue or a menu is present.
             val promptsOn = settings.nativeTurkishDubbing && settings.nativePromptDubbing && settings.dubbingEnabled
             val dialogueReading = if (settings.nativeTurkishDubbing && settings.dubbingEnabled) com.couchsubs.mobile.core.Reading(result.lines.filterNot {
-                com.couchsubs.mobile.core.NativePromptTracker.command(it.text) != null
+                val hud = com.couchsubs.mobile.core.LiveDubbingPolicy.isHud(it.text)
+                if (hud && !reused && settings.professionalDubbing) Services.dubber.liveStats.hud(1)
+                hud || com.couchsubs.mobile.core.NativePromptTracker.command(it.text) != null
             }) else result
             // Never count a reused OCR result as another independent confirmation.
             // Hold a suspect frame, rather than publishing an empty subtitle or a paid garbled line.

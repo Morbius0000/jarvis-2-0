@@ -36,16 +36,23 @@ enum class DubbingOutput(val id: String) {
 data class SpokenLine(val english: String, val turkish: String, val speaker: String? = null, val newTurn: Boolean = false) {
     companion object {
         fun nativeTurkish(source: String): List<SpokenLine> {
-            var speaker: String? = null
-            return source.lineSequence().mapNotNull { raw ->
+            val result = mutableListOf<SpokenLine>()
+            for (raw in source.lineSequence()) {
                 val line = raw.trim()
-                if (line.none { it.isLetter() }) return@mapNotNull null
+                if (line.none { it.isLetter() } || LiveDubbingPolicy.isHud(line)) continue
                 val prefix = SpeakerPrefix.split(line)
                 val turn = line.first() in "-–—"
-                if (turn || prefix != null) speaker = prefix?.name
-                val text = prefix?.body ?: if (turn) line.drop(1).trim() else line
-                SpokenLine(source, text, speaker, turn && prefix == null)
-            }.toList()
+                val body = prefix?.body ?: if (turn) line.drop(1).trim() else line
+                if (body.none { it.isLetter() }) continue
+                if (prefix == null && !turn && result.isNotEmpty()) {
+                    // Wrapped subtitle rows are one utterance, not separate paid requests.
+                    val previous = result.last()
+                    result[result.lastIndex] = previous.copy(turkish = previous.turkish + " " + body)
+                } else {
+                    result += SpokenLine(source, body, prefix?.name, turn && prefix == null)
+                }
+            }
+            return result
         }
 
         /**
