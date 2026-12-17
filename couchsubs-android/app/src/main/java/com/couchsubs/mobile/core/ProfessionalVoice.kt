@@ -181,7 +181,8 @@ class ProfessionalVoice(
         true
     }
 
-    fun stop() = synchronized(lock) {
+    fun stop(reason: String = "Ücretli oturum kullanıcı veya ayar değişikliğiyle durduruldu.") = synchronized(lock) {
+        if (enabled && !pending()) issue = reason
         enabled = false
         generation++
     }

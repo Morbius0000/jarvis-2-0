@@ -431,6 +431,14 @@ class AppSettings(context: Context) : AreaStore {
         get() = prefs.getBoolean("dubbing.nativeTurkish", false)
         set(value) = prefs.edit().putBoolean("dubbing.nativeTurkish", value).apply()
 
+    var extraDubbingOcrVerification: Boolean
+        get() = prefs.getBoolean("dubbing.extraOcrVerification", false)
+        set(value) = prefs.edit().putBoolean("dubbing.extraOcrVerification", value).apply()
+
+    var professionalSessionLimit: Int
+        get() = prefs.getInt("dubbing.professional.sessionLimit", 200).coerceIn(1, 100_000)
+        set(value) = prefs.edit().putInt("dubbing.professional.sessionLimit", value.coerceIn(1, 100_000)).apply()
+
     var nativePromptDubbing: Boolean
         get() = prefs.getBoolean("dubbing.nativePrompts", false)
         set(value) = prefs.edit().putBoolean("dubbing.nativePrompts", value).apply()

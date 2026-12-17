@@ -146,6 +146,50 @@ class ElevenLabsVoiceTest {
         }
     }
 
+    @Test fun standardRateFilterAcceptsSharedVoiceWithoutOptionalFiatRate() {
+        MockWebServer().use { server ->
+            server.enqueue(account())
+            server.enqueue(model())
+            server.enqueue(MockResponse().setBody("""{"voice_id":"fixture_voice_id","category":"professional","sharing":{"rate":0.05}}"""))
+            server.enqueue(MockResponse().setBody("""{"voices":[{"voice_id":"fixture_voice_id"}],"has_more":false}"""))
+            assertTrue(provider(server).checkConnection(request).contains("Standart tarife"))
+            repeat(3) { server.takeRequest(1, TimeUnit.SECONDS) }
+            val query = checkNotNull(server.takeRequest(1, TimeUnit.SECONDS))
+            assertEquals("GET", query.method)
+            assertEquals("fixture_voice_id", query.requestUrl?.queryParameter("voice_ids"))
+            assertEquals("false", query.requestUrl?.queryParameter("include_custom_rates"))
+        }
+    }
+
+    @Test fun customRateCannotBeMistakenForStandardOrSubmitAudio() {
+        MockWebServer().use { server ->
+            server.enqueue(account())
+            server.enqueue(model())
+            server.enqueue(MockResponse().setBody("""{"voice_id":"fixture_voice_id","category":"professional","sharing":{"rate":0.1}}"""))
+            server.enqueue(MockResponse().setBody("""{"voices":[{"voice_id":"other_voice"}]}"""))
+            server.enqueue(MockResponse().setBody("""{"voices":[{"voice_id":"fixture_voice_id"}]}"""))
+            val session = session(server)
+            assertTrue(session.enable(100))
+            assertNull(session.audio(request))
+            assertTrue(session.state().issue.orEmpty().contains("özel tarifeli"))
+            assertEquals(0, session.state().reserved)
+            assertFalse(session.state().uncertain)
+            assertEquals(5, server.requestCount)
+        }
+    }
+
+    @Test fun voiceHttp400UsesSafeStatusNotRawMessage() {
+        MockWebServer().use { server ->
+            server.enqueue(account())
+            server.enqueue(model())
+            server.enqueue(MockResponse().setResponseCode(400).setBody("""{"detail":{"status":"voice_not_found","message":"secret fixture"}}"""))
+            val error = assertThrows(VoiceFailure::class.java) { provider(server).checkConnection(request) }
+            assertTrue(error.userMessage.contains("My Voices"))
+            assertTrue(error.userMessage.contains("HTTP 400"))
+            assertFalse(error.userMessage.contains("secret"))
+        }
+    }
+
     @Test fun metadataErrorsIdentifyStageAndNeverUpgrade() {
         MockWebServer().use { server ->
             server.enqueue(account())

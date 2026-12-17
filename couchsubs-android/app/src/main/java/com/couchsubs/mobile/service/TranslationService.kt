@@ -1052,7 +1052,7 @@ class TranslationService : Service() {
         menuSender = held
         pipeline =SubtitlePipeline(translator, held).apply {
             nativeTurkish = { settings.nativeTurkishDubbing }
-            publishesTurkishSource = true
+            publishesTurkishSource = false
             // GTA 6'nın altyazısı beyazdır: telefon bulunamasa da sohbet balonları (açık zeminde koyu yazı) altyazı olmaz.
             lightInkGame = playsGta6
             // Paketler hiç kullanılmıyorsa nedeni kaynak özetinde bir kez (oyun dili İngilizce değil, ayar kapalı; CS-23K2TN).
@@ -1262,7 +1262,7 @@ class TranslationService : Service() {
             offerGamePhone(frame)
             // Okuma saniyede en çok 5 kez, telefon ısınınca daha seyrek (ReadPace; iPhone ile aynı).
             if (!reading.get() && com.couchsubs.mobile.core.ReadPace.waitMs(now, lastRead.takeIf { it > 0 }, thermal,
-                    live = settings.dubbingEnabled && settings.fastSubtitleDetection) == 0L) {
+                    live = settings.dubbingEnabled && settings.nativeTurkishDubbing && settings.extraDubbingOcrVerification && settings.fastSubtitleDetection) == 0L) {
                 val area = region
                 // Karenin geldiği an: gecikme buradan TV'ye gidene kadar ölçülür (hattın saatiyle).
                 val capturedAt = com.couchsubs.mobile.core.monotonicClock()
@@ -1940,8 +1940,8 @@ class TranslationService : Service() {
             val current = pipeline ?: return
             // Bekleme ayarları çeviri sürerken de değişebilir (Ayarlar'daki kaydırıcılar); her karede güncel değer uygulanır.
             current.applyWaits(settings.misreadWaitMs, settings.partialWaitMs)
-            val maxReuse = if (settings.fastSubtitleDetection || (settings.dubbingEnabled && settings.nativeTurkishDubbing)) FAST_MAX_REUSE else DEFAULT_MAX_REUSE
-            val guarded = settings.dubbingEnabled && !demo
+            val guarded = settings.dubbingEnabled && settings.nativeTurkishDubbing && settings.extraDubbingOcrVerification && !demo
+            val maxReuse = if (settings.fastSubtitleDetection || guarded) FAST_MAX_REUSE else DEFAULT_MAX_REUSE
             if (!guarded) dubbingReadGuard.reset()
             val reused = pixels.signature == lastSignature && reusedReads < maxReuse &&
                 (!guarded || !dubbingReadGuard.needsFreshRead)
@@ -2275,7 +2275,7 @@ class TranslationService : Service() {
         addressWatcher = null
         Services.onLocalPacksChanged = null
         Services.dubberIfCreated?.let { dubber ->
-            dubber.professional.stop()
+            dubber.professional.stop("Canlı çeviri/Remote Play oturumu kapandı; ücretli seslendirme durduruldu.")
             dubber.stop()
         }
         Services.dubberIfCreated?.server = null

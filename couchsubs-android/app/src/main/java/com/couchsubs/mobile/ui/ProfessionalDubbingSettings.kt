@@ -39,7 +39,7 @@ internal fun ProfessionalDubbingSettings() {
     var profile by remember { mutableStateOf(0) }
     var voiceId by remember(profile) { mutableStateOf(JSONObject(settings.professionalProfiles).optString(profiles[profile])) }
     var speaker by remember { mutableStateOf("") }
-    var credits by remember { mutableStateOf("200") }
+    var credits by remember { mutableStateOf(settings.professionalSessionLimit.toString()) }
     var status by remember { mutableStateOf("") }
     var testing by remember { mutableStateOf(false) }
     var confirmPreview by remember { mutableStateOf<Pair<VoiceRequest, Int>?>(null) }
@@ -50,6 +50,11 @@ internal fun ProfessionalDubbingSettings() {
             settings.nativePromptDubbing = it
             readPrompts = it
         }
+    }
+    var extraOcr by remember { mutableStateOf(settings.extraDubbingOcrVerification) }
+    SwitchRow("Ek OCR doğrulaması (deneysel)", "Kapalı: CouchSubs okuma akışı. Açık: Türkçe kaynakta düşük güvenli metni tekrar doğrular; kısa replikler kaçabilir.", extraOcr) {
+        settings.extraDubbingOcrVerification = it
+        extraOcr = it
     }
     val example = "Merhaba. Bu, JARVIS Türkçe ses denemesidir."
     fun stop() {
@@ -139,7 +144,12 @@ internal fun ProfessionalDubbingSettings() {
             .put(speaker.trim().lowercase(Locale.ROOT), profiles[profile]).toString()
         status = if (speaker.isBlank()) "Varsayılan ses kaydedildi." else "Karakter sesi kaydedildi."
     }
-    Field(credits, { credits = it.filter(Char::isDigit).take(6) }, "Oturum kredi üst sınırı")
+    Field(credits, {
+        if (!state.enabled) {
+            credits = it.filter(Char::isDigit).take(6)
+            credits.toIntOrNull()?.takeIf { value -> value in 1..100_000 }?.let { value -> settings.professionalSessionLimit = value }
+        }
+    }, "Yeni oturum kredi üst sınırı")
     SecondaryButton("Ücretli seslendirmeyi başlat", enabled = stored && settings.dubbingEnabled && !state.enabled && !state.uncertain &&
         (credits.toIntOrNull() ?: 0) in 1..100_000) {
         if (!dubber.professional.enable(credits.toIntOrNull() ?: 0)) status = "Oturum başlatılamadı."
@@ -186,7 +196,12 @@ internal fun ProfessionalDubbingSettings() {
         )
     }
     GhostButton("Ücretli seslendirmeyi durdur") { stop() }
-    Text("Ayrılan tahmini kredi ${state.reserved} · Kalan ${state.remaining}")
+    if (state.enabled) {
+        Text("Ücretli oturum açık · Sınır ${state.limit} · Ayrılan ${state.reserved} · Kalan ${state.remaining}")
+    } else {
+        Text("Ücretli oturum kapalı · Yeni sınır ${credits.toIntOrNull() ?: 0}")
+        if (state.limit > 0) Text("Önceki oturum/deneme: ayrılan ${state.reserved} · kalan ${state.remaining}")
+    }
     if (state.uncertain) {
         Text("Belirsiz sağlayıcı isteği var. Yeni ücretli istekler durduruldu.")
         SecondaryButton("Hesabı doğrula ve kilidi kaldır", enabled = stored && !testing && sample != null) {

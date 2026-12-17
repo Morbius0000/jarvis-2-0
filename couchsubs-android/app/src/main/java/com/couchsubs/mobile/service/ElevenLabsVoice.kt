@@ -53,7 +53,7 @@ internal class ElevenLabsVoice(
         if (request == null) return "Hesap bağlantısı doğrulandı. Kalan kredi: $remaining. Model ve ses denetimi için bir Voice ID girin."
         val estimate = metadata(request, secret, refresh = true)
         if (remaining < estimate) throw VoiceFailure("ElevenLabs kredisi yetersiz: $remaining kaldı, $estimate gerekiyor.")
-        return "Hesap, model ve Voice ID doğrulandı. Kalan kredi: $remaining. Örnek replik üst sınırı: $estimate kredi."
+        return "Hesap, model ve Voice ID doğrulandı. Standart tarife. Kalan kredi: $remaining. Örnek replik üst sınırı: $estimate kredi."
     }
 
     override fun quote(request: VoiceRequest): VoiceQuote {
@@ -229,15 +229,20 @@ internal class ElevenLabsVoice(
     private fun checkVoice(id: String, secret: String) = parse("Voice ID") {
         val voice = JSONObject(get("/v1/voices/$id", secret, "Voice ID"))
         if (voice.getString("voice_id") != id) throw VoiceFailure("ElevenLabs farklı bir Voice ID döndürdü.")
-        if (voice.optString("category") !in setOf("premade", "professional")) {
-            throw VoiceFailure("Voice ID mevcut. Bu ses kategorisi JARVIS kredi koruması kapsamı dışında.")
+        // The documented v2 voice search supports exact voice IDs and excluding custom rates.
+        // Sharing.rate is not the account-specific credit multiplier; fiat_rate is optional.
+        // Retain the simple known-premade path. Every other category must be independently
+        // confirmed by the provider's standard-rate filter, not guessed from missing fields.
+        if (voice.optString("category") == "premade" && (!voice.has("sharing") || voice.isNull("sharing"))) return@parse
+        val standard = JSONObject(get("/v2/voices?voice_ids=$id&include_custom_rates=false&include_total_count=false", secret, "Ses tarifesi"))
+            .getJSONArray("voices")
+        if ((0 until standard.length()).any { standard.getJSONObject(it).optString("voice_id") == id }) return@parse
+        val all = JSONObject(get("/v2/voices?voice_ids=$id&include_custom_rates=true&include_total_count=false", secret, "Ses tarifesi"))
+            .getJSONArray("voices")
+        if ((0 until all.length()).any { all.getJSONObject(it).optString("voice_id") == id }) {
+            throw VoiceFailure("Bu ses özel tarifeli. Hesaba özel kredi çarpanı doğrulanamadığı için üretim durduruldu.")
         }
-        if (voice.has("sharing") && !voice.isNull("sharing")) {
-            val sharing = voice.optJSONObject("sharing")
-            if (sharing == null || sharing.optDouble("fiat_rate") != 0.0 || sharing.optDouble("rate") != 0.0) {
-                throw VoiceFailure("Voice ID için ek ses ücreti var veya ücret doğrulanamadı.")
-            }
-        }
+        throw VoiceFailure("Ses hesabın My Voices listesinde bulunamadı veya tarife doğrulanamadı. Sesi hesabına ekleyip ücretsiz bağlantı testini yap.")
     }
 
     private fun <T> parse(stage: String, block: () -> T): T = try {
@@ -249,7 +254,22 @@ internal class ElevenLabsVoice(
     private fun get(path: String, secret: String, stage: String): String = try {
         val message = Request.Builder().url("$endpoint$path").header("xi-api-key", secret).build()
         client.newCall(message).execute().use { reply ->
-            if (!reply.isSuccessful) throw VoiceFailure(httpIssue(stage, reply.code))
+            if (!reply.isSuccessful) {
+                // Only allowlisted provider status codes are displayed; never echo arbitrary response text or credentials.
+                val detail = runCatching {
+                    val raw = reply.body?.byteStream()?.readUpTo(8192)?.decodeToString().orEmpty()
+                    JSONObject(raw).optJSONObject("detail")?.optString("status").orEmpty()
+                }.getOrDefault("")
+                val reason = when (detail) {
+                    "voice_not_found", "invalid_voice_id" -> "Ses bulunamadı; My Voices listesini kontrol edin."
+                    "voice_not_in_library", "voice_not_added" -> "Ses önce My Voices listesine eklenmeli."
+                    "missing_permissions", "insufficient_permissions" -> "API anahtarının ses okuma iznini kontrol edin."
+                    "quota_exceeded", "insufficient_credits" -> "Hesap veya anahtar kredi sınırı."
+                    "invalid_request", "validation_error" -> "Sağlayıcı istek parametrelerini kabul etmedi."
+                    else -> if (reply.code == 400 && stage == "Voice ID") "My Voices listesini ve Voice ID erişimini kontrol edin." else ""
+                }
+                throw VoiceFailure(httpIssue(stage, reply.code) + if (reason.isNotEmpty()) " $reason" else "")
+            }
             val bytes = reply.body?.byteStream()?.readUpTo(MAX_METADATA + 1)
             if (bytes == null || bytes.size > MAX_METADATA) throw VoiceFailure("ElevenLabs $stage yanıt boyutu geçersiz.")
             bytes.decodeToString()
