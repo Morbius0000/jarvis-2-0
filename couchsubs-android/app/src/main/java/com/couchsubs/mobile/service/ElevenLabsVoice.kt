@@ -45,7 +45,8 @@ internal class ElevenLabsVoice(
     private var metadataKey: String? = null
     private var catalogue: Cached<Map<String, Model>>? = null
     private val voices = LinkedHashMap<String, Cached<Unit>>()
-    private data class Permit(val request: VoiceRequest, val secret: String, val multi: Boolean)
+    private data class Permit(val request: VoiceRequest, val secret: String, val multi: Boolean,
+                              val live: Boolean, val epoch: Long, val credits: Int)
     @Volatile private var permit: Permit? = null
     private val creditWindow = CreditWindow()
     private val sessionEpoch = java.util.concurrent.atomic.AtomicLong()
@@ -54,7 +55,15 @@ internal class ElevenLabsVoice(
         Thread(job, "JARVIS dialogue idle cleanup").apply { isDaemon = true }
     }
 
-    override fun beginLiveSession() { sessionEpoch.incrementAndGet() }
+    override fun beginLiveSession() {
+        val epoch = sessionEpoch.incrementAndGet()
+        // Metadata only. Overlap the first balance query with game/capture startup.
+        idleCloser.execute {
+            val secret = key()?.takeIf { it.isNotBlank() } ?: return@execute
+            if (sessionEpoch.get() != epoch) return@execute
+            runCatching { creditWindow.prime(secret, epoch, System.nanoTime()) { checkAccount(secret) } }
+        }
+    }
     override fun endLiveSession() { sessionEpoch.incrementAndGet() }
 
     @Synchronized private fun contextSocket(secret: String, model: String): MultiDialogueSocket {
@@ -88,10 +97,10 @@ internal class ElevenLabsVoice(
         } else checkAccount(secret)
         if (remaining == 0L) throw VoiceFailure("ElevenLabs hesap kredisi kalmadı.")
         val estimate = metadata(request, secret, refresh = false)
-        // Debit pessimistically even if the caller later declines the quote. Never replenish from
-        // a potentially stale provider counter during this short window.
-        if (live) creditWindow.debit(secret, epoch, estimate)
-        permit = Permit(request, secret, live && useMultiContext() && request.modelId == "eleven_v4_turbo")
+        // The local session controller must persist its reservation before synthesis.
+        // A quote alone is not a spend; debit the allowance when the approved render starts.
+        permit = Permit(request, secret, live && useMultiContext() && request.modelId == "eleven_v4_turbo",
+            live, epoch, estimate)
         return VoiceQuote(estimate, remaining)
     }
 
@@ -106,6 +115,21 @@ internal class ElevenLabsVoice(
         if (approved?.request != request || approved.secret != key()) {
             throw VoiceFailure("ElevenLabs anahtarı veya istek doğrulaması değişti.", beforeText = true)
         }
+        if (!stillNeeded()) throw VoiceFailure("Ses isteği gönderilmeden durduruldu.", beforeText = true)
+        if (approved.live && (sessionEpoch.get() != approved.epoch ||
+                !creditWindow.debit(approved.secret, approved.epoch, approved.credits))) {
+            throw VoiceFailure("Canlı kredi penceresi değişti veya bütçe yetersiz.", beforeText = true)
+        }
+        try {
+            return renderApproved(approved, request, stillNeeded, onPcm)
+        } catch (error: VoiceFailure) {
+            if (approved.live && error.beforeText) creditWindow.release(approved.secret, approved.epoch, approved.credits)
+            throw error
+        }
+    }
+
+    private fun renderApproved(approved: Permit, request: VoiceRequest, stillNeeded: () -> Boolean,
+                               onPcm: (ByteArray) -> Unit): ByteArray {
         if (approved.multi) {
             val socket = contextSocket(approved.secret, request.modelId)
             try {

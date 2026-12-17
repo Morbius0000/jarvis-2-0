@@ -20,6 +20,20 @@ class CreditWindowTest {
         assertEquals(900L, remaining(CreditWindow.TTL_NS + 4, 900))
         assertEquals(3, calls)
     }
+    @Test fun primeDoesNotDuplicateFetchAndRejectedDebitDoesNotConsume() {
+        val window = CreditWindow()
+        var calls = 0
+        window.prime("key", 1, 0) { calls++; 200L }
+        window.prime("key", 1, 1) { calls++; 500L }
+        assertEquals(1, calls)
+        assertFalse(window.debit("key", 1, 201))
+        assertEquals(200L, window.remaining("key", 1, 2) { error("unexpected fetch") })
+        assertTrue(window.debit("key", 1, 20))
+        window.release("key", 1, 20)
+        assertEquals(200L, window.remaining("key", 1, 3) { error("unexpected fetch") })
+        window.release("key", 2, 20)
+        assertEquals(200L, window.remaining("key", 1, 4) { error("unexpected fetch") })
+    }
     @Test fun keyAndEpochChangesForceFreshCheck() {
         val window = CreditWindow()
         assertEquals(200L, window.remaining("key", 1, 0) { 200 })
