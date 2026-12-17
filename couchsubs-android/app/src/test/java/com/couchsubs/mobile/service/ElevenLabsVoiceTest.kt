@@ -235,6 +235,103 @@ class ElevenLabsVoiceTest {
         }
     }
 
+    @Test fun liveCreditWindowAvoidsSecondAccountGetAndKeepsArchive() {
+        MockWebServer().use { server ->
+            metadata(server)
+            val submissions = AtomicInteger()
+            server.enqueue(socket(submissions) { ws ->
+                ws.send(JSONObject().put("audio", base64(pcm)).put("is_final", true).toString())
+                ws.close(1000, null)
+            })
+            val second = request.copy(text = "İkinci replik.")
+            server.enqueue(MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+                override fun onMessage(ws: WebSocket, text: String) {
+                    val json = JSONObject(text)
+                    if (json.has("inputs")) {
+                        assertEquals(second.text, json.getJSONArray("inputs").getJSONObject(0).getString("text"))
+                        submissions.incrementAndGet()
+                    }
+                    if (json.optBoolean("close_socket")) {
+                        ws.send(JSONObject().put("audio", base64(pcm)).put("is_final", true).toString())
+                        ws.close(1000, null)
+                    }
+                }
+                override fun onClosing(ws: WebSocket, code: Int, reason: String) { ws.close(1000, null) }
+            }))
+            val session = session(server)
+            assertTrue(session.enable(100))
+            assertNotNull(session.audio(request))
+            assertNotNull(session.audio(second))
+            assertNotNull(session.audio(second))
+            assertEquals(2, submissions.get())
+            assertEquals(5, server.requestCount)
+        }
+    }
+
+    @Test fun multiContextReusesOneSocketAndSeparatesFinalPcm() {
+        MockWebServer().use { server ->
+            metadata(server)
+            val first = ByteArray(320) { 1 }
+            val second = ByteArray(320) { 2 }
+            val contexts = mutableSetOf<String>()
+            val submissions = AtomicInteger()
+            server.enqueue(MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+                override fun onMessage(ws: WebSocket, text: String) {
+                    val json = JSONObject(text)
+                    val id = json.getString("context_id")
+                    if (json.has("voices")) assertTrue(contexts.add(id))
+                    if (json.has("inputs")) submissions.incrementAndGet()
+                    if (json.optBoolean("close_context")) {
+                        assertTrue(contexts.contains(id))
+                        val bytes = if (submissions.get() == 1) first else second
+                        ws.send(JSONObject().put("context_id", id).put("audio", base64(bytes)).toString())
+                        ws.send(JSONObject().put("context_id", id).put("is_final_audio_for_turn", true).toString())
+                        ws.send(JSONObject().put("context_id", id).put("is_final", true).toString())
+                    }
+                }
+                override fun onClosing(ws: WebSocket, code: Int, reason: String) { ws.close(1000, null) }
+            }))
+            val provider = ElevenLabsVoice({ "test-key" }, server.url("/").toString().trimEnd('/'), useMultiContext = { true })
+            var pending = false
+            val session = ProfessionalVoice(VoiceArchive(directory.newFolder()), provider, { pending }, { pending = it; true })
+            assertTrue(session.enable(100))
+            assertArrayEquals(VoiceArchive.fromPcm(first), session.audio(request))
+            val next = request.copy(text = "İkinci replik.")
+            assertArrayEquals(VoiceArchive.fromPcm(second), session.audio(next))
+            assertArrayEquals(VoiceArchive.fromPcm(first), session.audio(request))
+            assertEquals(2, submissions.get())
+            assertEquals(4, server.requestCount)
+            assertFalse(session.state().uncertain)
+        }
+    }
+
+    @Test fun multiContextWrongIdNeverArchivesOrResends() {
+        MockWebServer().use { server ->
+            metadata(server)
+            val submissions = AtomicInteger()
+            server.enqueue(MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+                override fun onMessage(ws: WebSocket, text: String) {
+                    val json = JSONObject(text)
+                    if (json.has("inputs")) submissions.incrementAndGet()
+                    if (json.optBoolean("close_context")) {
+                        ws.send(JSONObject().put("context_id", "wrong").put("audio", base64(pcm)).put("is_final", true).toString())
+                    }
+                }
+            }))
+            val provider = ElevenLabsVoice({ "test-key" }, server.url("/").toString().trimEnd('/'), useMultiContext = { true })
+            val archive = VoiceArchive(directory.newFolder())
+            var pending = false
+            val session = ProfessionalVoice(archive, provider, { pending }, { pending = it; true })
+            assertTrue(session.enable(100))
+            assertNull(session.audio(request))
+            assertNull(archive.read(request))
+            assertTrue(session.state().uncertain)
+            assertNull(session.audio(request))
+            assertEquals(1, submissions.get())
+            assertEquals(4, server.requestCount)
+        }
+    }
+
     private fun session(server: MockWebServer): ProfessionalVoice {
         var pending = false
         return ProfessionalVoice(

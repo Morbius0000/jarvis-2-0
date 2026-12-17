@@ -142,6 +142,9 @@ class VoiceFailure(val userMessage: String, val beforeText: Boolean = false) : E
 
 interface ProfessionalVoiceProvider {
     fun quote(request: VoiceRequest): VoiceQuote?
+    fun quote(request: VoiceRequest, live: Boolean): VoiceQuote? = quote(request)
+    fun beginLiveSession() {}
+    fun endLiveSession() {}
     fun synthesize(request: VoiceRequest): ByteArray?
     fun synthesize(request: VoiceRequest, stillNeeded: () -> Boolean): ByteArray? =
         if (stillNeeded()) synthesize(request) else throw VoiceFailure("Ses isteği durduruldu.", beforeText = true)
@@ -178,6 +181,7 @@ class ProfessionalVoice(
         enabled = true
         issue = null
         generation++
+        provider.beginLiveSession()
         true
     }
 
@@ -185,6 +189,7 @@ class ProfessionalVoice(
         if (enabled && !pending()) issue = reason
         enabled = false
         generation++
+        provider.endLiveSession()
     }
 
     fun state(): State = synchronized(lock) { State(enabled, limit, reserved, pending() && !busy, issue) }
@@ -255,7 +260,7 @@ class ProfessionalVoice(
 
         try {
             archive.read(request)?.let { return it }
-            val quote = provider.quote(request) ?: throw VoiceFailure("ElevenLabs kredi tahmini oluşturulamadı.")
+            val quote = provider.quote(request, live = previewLimit == null) ?: throw VoiceFailure("ElevenLabs kredi tahmini oluşturulamadı.")
             synchronized(lock) {
                 if (!authorized()) return null
                 val available = previewLimit ?: (limit - reserved)
@@ -298,7 +303,10 @@ class ProfessionalVoice(
         } finally {
             synchronized(lock) {
                 busy = false
-                if (pending()) enabled = false
+                if (pending()) {
+                    enabled = false
+                    provider.endLiveSession()
+                }
             }
         }
     }

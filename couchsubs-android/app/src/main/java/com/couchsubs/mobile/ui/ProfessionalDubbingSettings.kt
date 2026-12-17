@@ -120,6 +120,15 @@ internal fun ProfessionalDubbingSettings() {
         model = ElevenLabsVoice.models[it]
         settings.professionalModel = model
     }
+    var multiContext by remember { mutableStateOf(settings.experimentalMultiContext) }
+    if (model == "eleven_v4_turbo") {
+        SwitchRow("Kalıcı ElevenLabs bağlantısı (deneysel)", "Yeni replikler aynı bağlantıda ayrı bağlamlar kullanır. Gerçek hesap uyumu henüz doğrulanmadı; sorun olursa kapatın.", multiContext) {
+            stop()
+            settings.experimentalMultiContext = it
+            multiContext = it
+        }
+    }
+    Text("Canlı oturumda hesap kredisi kısa bir pencereyle takip edilir. Oturum sınırı, özel tarife ve belirsiz harcama koruması değişmez.")
     var speed by remember { mutableStateOf(settings.professionalPlaybackPercent) }
     val speeds = listOf(100, 105, 110, 115)
     TileLabel("Telefon seslendirme hızı")

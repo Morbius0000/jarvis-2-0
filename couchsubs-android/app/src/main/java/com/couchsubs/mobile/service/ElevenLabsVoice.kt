@@ -26,6 +26,7 @@ import org.json.JSONObject
 internal class ElevenLabsVoice(
     private val key: () -> String?,
     private val endpoint: String = "https://api.elevenlabs.io",
+    private val useMultiContext: () -> Boolean = { false },
     private val timing: (firstAudioMs: Long, completeMs: Long) -> Unit = { _, _ -> },
 ) : ProfessionalVoiceProvider {
     private val client = OkHttpClient.Builder()
@@ -44,7 +45,27 @@ internal class ElevenLabsVoice(
     private var metadataKey: String? = null
     private var catalogue: Cached<Map<String, Model>>? = null
     private val voices = LinkedHashMap<String, Cached<Unit>>()
-    @Volatile private var permit: Pair<VoiceRequest, String>? = null
+    private data class Permit(val request: VoiceRequest, val secret: String, val multi: Boolean)
+    @Volatile private var permit: Permit? = null
+    private val creditWindow = CreditWindow()
+    private val sessionEpoch = java.util.concurrent.atomic.AtomicLong()
+    private var reusable: MultiDialogueSocket? = null
+    private val idleCloser = java.util.concurrent.Executors.newSingleThreadScheduledExecutor { job ->
+        Thread(job, "JARVIS dialogue idle cleanup").apply { isDaemon = true }
+    }
+
+    override fun beginLiveSession() { sessionEpoch.incrementAndGet() }
+    override fun endLiveSession() { sessionEpoch.incrementAndGet() }
+
+    @Synchronized private fun contextSocket(secret: String, model: String): MultiDialogueSocket {
+        reusable?.takeIf { it.matches(secret, model) }?.let { return it }
+        reusable?.dispose()
+        return MultiDialogueSocket(client, endpoint, secret, model).also { reusable = it }
+    }
+
+    private fun releaseLater(socket: MultiDialogueSocket) {
+        idleCloser.schedule({ socket.disposeIfIdle() }, 13, TimeUnit.SECONDS)
+    }
 
     /** Uses metadata GETs only, even when a live session is enabled. */
     fun checkConnection(request: VoiceRequest?): String {
@@ -56,14 +77,21 @@ internal class ElevenLabsVoice(
         return "Hesap, model ve Voice ID doğrulandı. Standart tarife. Kalan kredi: $remaining. Örnek replik üst sınırı: $estimate kredi."
     }
 
-    override fun quote(request: VoiceRequest): VoiceQuote {
+    override fun quote(request: VoiceRequest): VoiceQuote = quote(request, live = false)
+
+    override fun quote(request: VoiceRequest, live: Boolean): VoiceQuote {
         permit = null
         val secret = secret()
-        // Fetch quota on every reservation, including changes made by another device.
-        val remaining = checkAccount(secret)
+        val epoch = sessionEpoch.get()
+        val remaining = if (live) creditWindow.remaining(secret, epoch, System.nanoTime()) {
+            checkAccount(secret)
+        } else checkAccount(secret)
         if (remaining == 0L) throw VoiceFailure("ElevenLabs hesap kredisi kalmadı.")
         val estimate = metadata(request, secret, refresh = false)
-        permit = request to secret
+        // Debit pessimistically even if the caller later declines the quote. Never replenish from
+        // a potentially stale provider counter during this short window.
+        if (live) creditWindow.debit(secret, epoch, estimate)
+        permit = Permit(request, secret, live && useMultiContext() && request.modelId == "eleven_v4_turbo")
         return VoiceQuote(estimate, remaining)
     }
 
@@ -75,8 +103,16 @@ internal class ElevenLabsVoice(
     override fun synthesizeStreaming(request: VoiceRequest, stillNeeded: () -> Boolean, onPcm: (ByteArray) -> Unit): ByteArray {
         val approved = permit
         permit = null
-        if (approved?.first != request || approved.second != key()) {
+        if (approved?.request != request || approved.secret != key()) {
             throw VoiceFailure("ElevenLabs anahtarı veya istek doğrulaması değişti.", beforeText = true)
+        }
+        if (approved.multi) {
+            val socket = contextSocket(approved.secret, request.modelId)
+            try {
+                return socket.render(request, stillNeeded, onPcm, timing)
+            } finally {
+                releaseLater(socket)
+            }
         }
         val startedAt = System.nanoTime()
         val dialogue = DialogueFrames { chunk ->
@@ -155,7 +191,7 @@ internal class ElevenLabsVoice(
         }
 
         val url = "$endpoint/v1/text-to-dialogue/stream-input?model_id=${request.modelId}&output_format=pcm_16000"
-        val socket = client.newWebSocket(Request.Builder().url(url).header("xi-api-key", approved.second).build(), listener)
+        val socket = client.newWebSocket(Request.Builder().url(url).header("xi-api-key", approved.secret).build(), listener)
         try {
             if (!done.await(18, TimeUnit.SECONDS)) fail("ElevenLabs ses tamamlanmadan zaman aşımına uğradı.")
             val pcm = synchronized(lock) { checkNotNull(result).getOrThrow() }

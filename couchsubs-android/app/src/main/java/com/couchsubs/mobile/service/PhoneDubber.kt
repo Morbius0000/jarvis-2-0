@@ -54,7 +54,10 @@ class PhoneDubber(context: Context) {
     private var player: MediaPlayer? = null
     val voiceArchive = VoiceArchive(File(appContext.filesDir, "JarvisVoice/v1"))
     private val voiceBudget = appContext.getSharedPreferences("jarvis-voice-budget", Context.MODE_PRIVATE)
-    private val elevenLabs = ElevenLabsVoice({ Services.settings.secrets.get("elevenlabs") }) { first, complete ->
+    private val elevenLabs = ElevenLabsVoice(
+        { Services.settings.secrets.get("elevenlabs") },
+        useMultiContext = { Services.settings.experimentalMultiContext },
+    ) { first, complete ->
         Log.d(TAG, "professional first_audio_ms=$first generation_ms=$complete")
     }
     val professional = ProfessionalVoice(
