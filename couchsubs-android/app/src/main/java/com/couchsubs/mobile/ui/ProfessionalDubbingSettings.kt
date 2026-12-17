@@ -99,7 +99,7 @@ internal fun ProfessionalDubbingSettings() {
     if (!professional) return
 
     var smartOcr by remember { mutableStateOf(settings.smartSubtitleOcr) }
-    SwitchRow("Akıllı altyazı takibi (deneysel)", "Değişmeyen, güvenilir yazıyı yeniden kullanır; kısa aralıklarla gerçek OCR yapar. Ek OCR doğrulaması ile birlikte kullanılmaz. Hızlı okuma açıksa normal ısıda 150 ms hedeflenir.", smartOcr) {
+    SwitchRow("Hızlı replik önceliği (deneysel)", "Bir parlaklık pikseli bile değişirse gerçek OCR yapılır. Kısa veya belirsiz replikler yeniden kullanılmaz. Hızlı okuma açıksa normal ısıda 150 ms hedeflenir; ısı koruması sürer.", smartOcr) {
         settings.smartSubtitleOcr = it
         smartOcr = it
     }
@@ -257,7 +257,7 @@ internal fun ProfessionalDubbingSettings() {
     }
     TileLabel("Canlı dublaj tanılama (uygulama açılışından beri)")
     Text(transport)
-    Text("Akıllı OCR: gerçek okuma ${stats.smartFresh} · güvenli yeniden kullanım ${stats.smartReused}")
+    Text("Hızlı replik OCR: gerçek okuma ${stats.smartFresh} · birebir kare yeniden kullanımı ${stats.smartReused}")
     Text("Yazılı OCR kareleri: ${stats.frames} · Altyazı kayıtları: ${stats.pairs} · HUD filtreleri: ${stats.hud}")
     Text("Ses istekleri: ${stats.offered} · Kuyruğa alınan: ${stats.queued} · Hazırlanan: ${stats.prepared} · Oynatılan: ${stats.played}")
     Text("Bekleyen hazırlık: ${depth.first} · Bekleyen oynatma: ${depth.second}")

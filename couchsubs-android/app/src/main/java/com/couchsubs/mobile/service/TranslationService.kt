@@ -1949,15 +1949,16 @@ class TranslationService : Service() {
             val maxReuse = if (settings.fastSubtitleDetection || guarded) FAST_MAX_REUSE else DEFAULT_MAX_REUSE
             if (!guarded) dubbingReadGuard.reset()
             val started = com.couchsubs.mobile.core.monotonicClock()
-            val smart = settings.dubbingEnabled && settings.professionalDubbing && settings.smartSubtitleOcr &&
-                !demo && !guarded && thermal < 2 && !detector.menu && !unconfirmed && phone == null && cards == null
-            val modeChanged = lastSmartOcr != smart
-            lastSmartOcr = smart
+            val smartRequested = settings.dubbingEnabled && settings.professionalDubbing && settings.smartSubtitleOcr && !demo
+            val smart = smartRequested && !guarded && !detector.menu && !unconfirmed && phone == null && cards == null
+            val modeChanged = lastSmartOcr != smartRequested
+            lastSmartOcr = smartRequested
             if (modeChanged || !smart) inkReuse.reset()
             val activeReader = reader ?: return
             val key = listOf(activeReader, area, pixels.left, pixels.top, pixels.width, pixels.height, settings.sourceLanguage)
-            val mask = if (smart) com.couchsubs.mobile.core.SubtitleInkMask.of(pixels.nv21, pixels.width, pixels.height) else null
-            val reused = if (smart) inkReuse.canReuse(key, mask, started)
+            val mask = if (smart) com.couchsubs.mobile.core.SubtitleFrameIdentity.of(pixels.nv21, pixels.width, pixels.height) else null
+            // Recall-first mode must never fall back to the coarse signature on uncertain frames.
+            val reused = if (smartRequested) smart && inkReuse.canReuse(key, mask, started)
                 else !modeChanged && pixels.signature == lastSignature && reusedReads < maxReuse &&
                     (!guarded || !dubbingReadGuard.needsFreshRead)
             reusedReads = if (reused) reusedReads + 1 else 0
@@ -1965,9 +1966,9 @@ class TranslationService : Service() {
             val ocrStarted = com.couchsubs.mobile.core.monotonicClock()
             val result = if (reused) lastReading else activeReader.read(pixels)
             val ocrMs = if (reused) lastOcrMs else (com.couchsubs.mobile.core.monotonicClock() - ocrStarted).toInt()
-            if (smart) {
+            if (smartRequested) {
                 Services.dubber.liveStats.smartOcr(reused)
-                if (!reused) inkReuse.recordFresh(key, mask,
+                if (smart && !reused) inkReuse.recordFresh(key, mask,
                     com.couchsubs.mobile.core.SubtitleInkReuse.confidentText(result), started)
             }
             lastSignature = pixels.signature
