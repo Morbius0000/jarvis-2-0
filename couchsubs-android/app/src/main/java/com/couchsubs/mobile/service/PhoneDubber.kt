@@ -60,6 +60,7 @@ class PhoneDubber(context: Context) {
     ) { first, complete ->
         Log.d(TAG, "professional first_audio_ms=$first generation_ms=$complete")
     }
+    fun professionalTransportStatus(): String = elevenLabs.transportStatus
     val professional = ProfessionalVoice(
         voiceArchive,
         elevenLabs,

@@ -28,6 +28,7 @@ internal class MultiDialogueSocket(
     private val ready = CountDownLatch(1)
     private var closed = false
     private var opened = false
+    private var failureMessage: String? = null
     private var lastUsed = System.nanoTime()
     private var active: Job? = null
 
@@ -41,6 +42,7 @@ internal class MultiDialogueSocket(
     }
 
     private fun finishError(message: String) {
+        if (failureMessage == null) failureMessage = message
         closed = true
         ready.countDown()
         active?.let { job ->
@@ -114,11 +116,20 @@ internal class MultiDialogueSocket(
         socket.cancel()
     }
 
-    fun disposeIfIdle() = synchronized(lock) {
+    fun disposeIfIdle(): Unit = synchronized(lock) {
         if (active == null && System.nanoTime() - lastUsed >= IDLE_NS) {
             finishError("ElevenLabs Multi-Context boşta kapatıldı.")
             socket.close(1000, null)
         }
+        Unit
+    }
+
+    fun disposeIfInactive(): Unit = synchronized(lock) {
+        if (active == null) {
+            finishError("ElevenLabs Multi-Context oturumu durduruldu.")
+            socket.close(1000, null)
+        }
+        Unit
     }
 
     fun render(
@@ -133,7 +144,7 @@ internal class MultiDialogueSocket(
         }
         synchronized(lock) {
             if (closed || !opened || active != null || !stillNeeded()) {
-                throw VoiceFailure("ElevenLabs Multi-Context bağlantısı hazır değil; ücretli metin gönderilmedi.", beforeText = true)
+                throw VoiceFailure(failureMessage ?: "ElevenLabs Multi-Context bağlantısı hazır değil; ücretli metin gönderilmedi.", beforeText = true)
             }
             active = job
             fun send(frame: JSONObject) = socket.send(frame.put("context_id", job.id).toString())

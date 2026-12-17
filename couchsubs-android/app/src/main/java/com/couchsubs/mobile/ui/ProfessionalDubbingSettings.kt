@@ -35,6 +35,7 @@ internal fun ProfessionalDubbingSettings() {
     var state by remember { mutableStateOf(dubber.professional.state()) }
     var stats by remember { mutableStateOf(dubber.liveStats.snapshot()) }
     var depth by remember { mutableStateOf(dubber.liveQueueDepth()) }
+    var transport by remember { mutableStateOf(dubber.professionalTransportStatus()) }
     var secret by remember { mutableStateOf("") }
     var stored by remember { mutableStateOf(!settings.secrets.get("elevenlabs").isNullOrEmpty()) }
     var model by remember { mutableStateOf(settings.professionalModel) }
@@ -85,6 +86,7 @@ internal fun ProfessionalDubbingSettings() {
             state = dubber.professional.state()
             stats = dubber.liveStats.snapshot()
             depth = dubber.liveQueueDepth()
+            transport = dubber.professionalTransportStatus()
             delay(500)
         }
     }
@@ -248,6 +250,7 @@ internal fun ProfessionalDubbingSettings() {
         )
     }
     TileLabel("Canlı dublaj tanılama (uygulama açılışından beri)")
+    Text(transport)
     Text("Yazılı OCR kareleri: ${stats.frames} · Altyazı kayıtları: ${stats.pairs} · HUD filtreleri: ${stats.hud}")
     Text("Ses istekleri: ${stats.offered} · Kuyruğa alınan: ${stats.queued} · Hazırlanan: ${stats.prepared} · Oynatılan: ${stats.played}")
     Text("Bekleyen hazırlık: ${depth.first} · Bekleyen oynatma: ${depth.second}")

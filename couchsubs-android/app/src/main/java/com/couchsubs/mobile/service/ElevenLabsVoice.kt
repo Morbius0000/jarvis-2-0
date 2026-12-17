@@ -51,6 +51,9 @@ internal class ElevenLabsVoice(
     private val creditWindow = CreditWindow()
     private val sessionEpoch = java.util.concurrent.atomic.AtomicLong()
     private var reusable: MultiDialogueSocket? = null
+    @Volatile private var disabledMultiEpoch = Long.MIN_VALUE
+    @Volatile var transportStatus = "Standart ElevenLabs bağlantısı"
+        private set
     private val idleCloser = java.util.concurrent.Executors.newSingleThreadScheduledExecutor { job ->
         Thread(job, "JARVIS dialogue idle cleanup").apply { isDaemon = true }
     }
@@ -64,7 +67,14 @@ internal class ElevenLabsVoice(
             runCatching { creditWindow.prime(secret, epoch, System.nanoTime()) { checkAccount(secret) } }
         }
     }
-    override fun endLiveSession() { sessionEpoch.incrementAndGet() }
+    override fun endLiveSession() {
+        val epoch = sessionEpoch.incrementAndGet()
+        idleCloser.execute {
+            if (sessionEpoch.get() == epoch) synchronized(this) {
+                reusable?.disposeIfInactive()
+            }
+        }
+    }
 
     @Synchronized private fun contextSocket(secret: String, model: String): MultiDialogueSocket {
         reusable?.takeIf { it.matches(secret, model) }?.let { return it }
@@ -99,8 +109,12 @@ internal class ElevenLabsVoice(
         val estimate = metadata(request, secret, refresh = false)
         // The local session controller must persist its reservation before synthesis.
         // A quote alone is not a spend; debit the allowance when the approved render starts.
-        permit = Permit(request, secret, live && useMultiContext() && request.modelId == "eleven_v4_turbo",
-            live, epoch, estimate)
+        val multi = live && useMultiContext() && request.modelId == "eleven_v4_turbo" && disabledMultiEpoch != epoch
+        if (multi && estimate <= remaining) {
+            // No text is sent here. Overlap the upgrade with the local durable reservation.
+            releaseLater(contextSocket(secret, request.modelId))
+        }
+        permit = Permit(request, secret, multi, live, epoch, estimate)
         return VoiceQuote(estimate, remaining)
     }
 
@@ -133,10 +147,20 @@ internal class ElevenLabsVoice(
         if (approved.multi) {
             val socket = contextSocket(approved.secret, request.modelId)
             try {
+                transportStatus = "Kalıcı ElevenLabs bağlantısı (deneysel)"
                 return socket.render(request, stillNeeded, onPcm, timing)
+            } catch (error: VoiceFailure) {
+                if (!error.beforeText || !stillNeeded()) throw error
+                // A confirmed pre-text failure cannot have consumed synthesis credits.
+                // Keep the same durable reservation; never retry submitted/ambiguous text.
+                disabledMultiEpoch = approved.epoch
+                socket.dispose()
+                transportStatus = "Kalıcı bağlantı reddedildi; standart bağlantıya güvenli dönüş"
             } finally {
                 releaseLater(socket)
             }
+        } else if (disabledMultiEpoch != approved.epoch || !approved.live) {
+            transportStatus = "Standart ElevenLabs bağlantısı"
         }
         val startedAt = System.nanoTime()
         val dialogue = DialogueFrames { chunk ->

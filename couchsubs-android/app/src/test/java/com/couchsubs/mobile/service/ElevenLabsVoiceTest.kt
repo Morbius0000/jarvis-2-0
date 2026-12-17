@@ -302,6 +302,7 @@ class ElevenLabsVoiceTest {
             assertEquals(2, submissions.get())
             assertEquals(4, server.requestCount)
             assertFalse(session.state().uncertain)
+            session.stop()
         }
     }
 
@@ -329,6 +330,27 @@ class ElevenLabsVoiceTest {
             assertNull(session.audio(request))
             assertEquals(1, submissions.get())
             assertEquals(4, server.requestCount)
+        }
+    }
+
+    @Test fun preTextMultiHandshakeFailureFallsBackOnceWithoutSecondReservation() {
+        MockWebServer().use { server ->
+            metadata(server)
+            server.enqueue(MockResponse().setResponseCode(403))
+            val submissions = AtomicInteger()
+            server.enqueue(socket(submissions) { ws ->
+                ws.send(JSONObject().put("audio", base64(pcm)).put("is_final", true).toString())
+                ws.close(1000, null)
+            })
+            val provider = ElevenLabsVoice({ "test-key" }, server.url("/").toString().trimEnd('/'), useMultiContext = { true })
+            var pending = false
+            val session = ProfessionalVoice(VoiceArchive(directory.newFolder()), provider, { pending }, { pending = it; true })
+            assertTrue(session.enable(100))
+            assertArrayEquals(VoiceArchive.fromPcm(pcm), session.audio(request))
+            assertEquals(1, submissions.get())
+            assertEquals(request.text.toByteArray(Charsets.UTF_8).size, session.state().reserved)
+            assertFalse(session.state().uncertain)
+            assertEquals(5, server.requestCount)
         }
     }
 
