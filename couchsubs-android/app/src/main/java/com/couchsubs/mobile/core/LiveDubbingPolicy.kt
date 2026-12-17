@@ -40,9 +40,14 @@ object LiveDubbingPolicy {
 class LiveDubbingStats {
     data class Snapshot(val frames: Int, val pairs: Int, val offered: Int, val queued: Int,
                         val prepared: Int, val played: Int, val skipped: Int, val failed: Int,
-                        val hud: Int, val lastIssue: String)
+                        val hud: Int, val lastIssue: String,
+                        val smartFresh: Int = 0, val smartReused: Int = 0)
     private var value = Snapshot(0,0,0,0,0,0,0,0,0,"")
     @Synchronized fun snapshot() = value
+    @Synchronized fun smartOcr(reused: Boolean) {
+        value = if (reused) value.copy(smartReused = value.smartReused + 1)
+            else value.copy(smartFresh = value.smartFresh + 1)
+    }
     @Synchronized fun frame() { value = value.copy(frames = value.frames + 1) }
     @Synchronized fun pair() { value = value.copy(pairs = value.pairs + 1) }
     @Synchronized fun offered() { value = value.copy(offered = value.offered + 1) }

@@ -466,6 +466,11 @@ class AppSettings(context: Context) : AreaStore {
         set(value) = prefs.edit().putString("dubbing.professional.model", value).apply()
 
     /** Playback only: stored WAV and provider request identity are unchanged. */
+    /** Conservative, opt-in live subtitle stroke tracking; old reader remains available. */
+    var smartSubtitleOcr: Boolean
+        get() = prefs.getBoolean("dubbing.professional.smartSubtitleOcr", false)
+        set(value) = prefs.edit().putBoolean("dubbing.professional.smartSubtitleOcr", value).apply()
+
     var experimentalMultiContext: Boolean
         get() = prefs.getBoolean("dubbing.professional.multiContext", false)
         set(value) = prefs.edit().putBoolean("dubbing.professional.multiContext", value).apply()

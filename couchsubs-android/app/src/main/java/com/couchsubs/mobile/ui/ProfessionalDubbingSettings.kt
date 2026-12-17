@@ -98,6 +98,12 @@ internal fun ProfessionalDubbingSettings() {
     }
     if (!professional) return
 
+    var smartOcr by remember { mutableStateOf(settings.smartSubtitleOcr) }
+    SwitchRow("Akıllı altyazı takibi (deneysel)", "Değişmeyen, güvenilir yazıyı yeniden kullanır; kısa aralıklarla gerçek OCR yapar. Ek OCR doğrulaması ile birlikte kullanılmaz. Hızlı okuma açıksa normal ısıda 150 ms hedeflenir.", smartOcr) {
+        settings.smartSubtitleOcr = it
+        smartOcr = it
+    }
+
     Field(secret, { secret = it }, "ElevenLabs API anahtarı", secret = true)
     SecondaryButton(if (stored) "Anahtarı değiştir" else "Anahtarı kaydet", enabled = secret.isNotBlank()) {
         stop()
@@ -251,6 +257,7 @@ internal fun ProfessionalDubbingSettings() {
     }
     TileLabel("Canlı dublaj tanılama (uygulama açılışından beri)")
     Text(transport)
+    Text("Akıllı OCR: gerçek okuma ${stats.smartFresh} · güvenli yeniden kullanım ${stats.smartReused}")
     Text("Yazılı OCR kareleri: ${stats.frames} · Altyazı kayıtları: ${stats.pairs} · HUD filtreleri: ${stats.hud}")
     Text("Ses istekleri: ${stats.offered} · Kuyruğa alınan: ${stats.queued} · Hazırlanan: ${stats.prepared} · Oynatılan: ${stats.played}")
     Text("Bekleyen hazırlık: ${depth.first} · Bekleyen oynatma: ${depth.second}")

@@ -516,6 +516,8 @@ class TranslationService : Service() {
      * (#1240); her karede yoklanır, geçişleri günlüğe yazar (Mac/iPhone ile aynı satırlar).
      */
     @Volatile private var menuSender: com.couchsubs.mobile.core.MenuHeldSender? = null
+    private val inkReuse = com.couchsubs.mobile.core.SubtitleInkReuse()
+    private var lastSmartOcr = false
     private var lastSignature = 0L
     private var lastReading = com.couchsubs.mobile.core.Reading.Empty
     private val nativePrompts = com.couchsubs.mobile.core.NativePromptTracker()
@@ -1263,7 +1265,9 @@ class TranslationService : Service() {
             offerGamePhone(frame)
             // Okuma saniyede en çok 5 kez, telefon ısınınca daha seyrek (ReadPace; iPhone ile aynı).
             if (!reading.get() && com.couchsubs.mobile.core.ReadPace.waitMs(now, lastRead.takeIf { it > 0 }, thermal,
-                    live = settings.dubbingEnabled && settings.nativeTurkishDubbing && settings.extraDubbingOcrVerification && settings.fastSubtitleDetection) == 0L) {
+                    live = settings.dubbingEnabled && settings.fastSubtitleDetection &&
+                        ((settings.nativeTurkishDubbing && settings.extraDubbingOcrVerification) ||
+                            (settings.professionalDubbing && settings.smartSubtitleOcr && !demo))) == 0L) {
                 val area = region
                 // Karenin geldiği an: gecikme buradan TV'ye gidene kadar ölçülür (hattın saatiyle).
                 val capturedAt = com.couchsubs.mobile.core.monotonicClock()
@@ -1944,13 +1948,28 @@ class TranslationService : Service() {
             val guarded = settings.dubbingEnabled && settings.nativeTurkishDubbing && settings.extraDubbingOcrVerification && !demo
             val maxReuse = if (settings.fastSubtitleDetection || guarded) FAST_MAX_REUSE else DEFAULT_MAX_REUSE
             if (!guarded) dubbingReadGuard.reset()
-            val reused = pixels.signature == lastSignature && reusedReads < maxReuse &&
-                (!guarded || !dubbingReadGuard.needsFreshRead)
-            reusedReads = if (reused) reusedReads + 1 else 0
             val started = com.couchsubs.mobile.core.monotonicClock()
+            val smart = settings.dubbingEnabled && settings.professionalDubbing && settings.smartSubtitleOcr &&
+                !demo && !guarded && thermal < 2 && !detector.menu && !unconfirmed && phone == null && cards == null
+            val modeChanged = lastSmartOcr != smart
+            lastSmartOcr = smart
+            if (modeChanged || !smart) inkReuse.reset()
+            val activeReader = reader ?: return
+            val key = listOf(activeReader, area, pixels.left, pixels.top, pixels.width, pixels.height, settings.sourceLanguage)
+            val mask = if (smart) com.couchsubs.mobile.core.SubtitleInkMask.of(pixels.nv21, pixels.width, pixels.height) else null
+            val reused = if (smart) inkReuse.canReuse(key, mask, started)
+                else !modeChanged && pixels.signature == lastSignature && reusedReads < maxReuse &&
+                    (!guarded || !dubbingReadGuard.needsFreshRead)
+            reusedReads = if (reused) reusedReads + 1 else 0
             if (!reused) readStartedAt = started
-            val result = if (reused) lastReading else reader?.read(pixels) ?: return
-            val ocrMs = if (reused) lastOcrMs else (com.couchsubs.mobile.core.monotonicClock() - started).toInt()
+            val ocrStarted = com.couchsubs.mobile.core.monotonicClock()
+            val result = if (reused) lastReading else activeReader.read(pixels)
+            val ocrMs = if (reused) lastOcrMs else (com.couchsubs.mobile.core.monotonicClock() - ocrStarted).toInt()
+            if (smart) {
+                Services.dubber.liveStats.smartOcr(reused)
+                if (!reused) inkReuse.recordFresh(key, mask,
+                    com.couchsubs.mobile.core.SubtitleInkReuse.confidentText(result), started)
+            }
             lastSignature = pixels.signature
             lastReading = result
             lastOcrMs = ocrMs
@@ -1981,6 +2000,8 @@ class TranslationService : Service() {
                 packageLook = com.couchsubs.mobile.core.PackageText.sampler(pixels.gray, pixels.color), unconfirmed = unconfirmed,
                 noticeCard = cards?.let { com.couchsubs.mobile.core.NoticeCard.sampler(it) })
         } catch (error: java.util.concurrent.TimeoutException) {
+            inkReuse.reset()
+            reusedReads = DEFAULT_MAX_REUSE
             pipeline?.noteReadFailure(error)
             // Okuma süresinde bitmedi: takılan tanıyıcı bırakılır, sonraki kare yenisiyle okunur (yoksa yeni okuma da
             // aynı tanıyıcının arkasında beklerdi; #679).
@@ -1991,6 +2012,8 @@ class TranslationService : Service() {
                 runCatching { stuck.close() }
             }
         } catch (error: Exception) {
+            inkReuse.reset()
+            reusedReads = DEFAULT_MAX_REUSE
             Log.w(TAG, "OCR", error)
             pipeline?.noteReadFailure(error)
         } finally {
