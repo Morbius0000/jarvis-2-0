@@ -46,7 +46,8 @@ internal class ElevenLabsVoice(
     private var catalogue: Cached<Map<String, Model>>? = null
     private val voices = LinkedHashMap<String, Cached<Unit>>()
     private data class Permit(val request: VoiceRequest, val secret: String, val multi: Boolean,
-                              val live: Boolean, val epoch: Long, val credits: Int)
+                              val live: Boolean, val epoch: Long, val credits: Int,
+                              val preparedSocket: MultiDialogueSocket?)
     @Volatile private var permit: Permit? = null
     private val creditWindow = CreditWindow()
     private val sessionEpoch = java.util.concurrent.atomic.AtomicLong()
@@ -110,11 +111,12 @@ internal class ElevenLabsVoice(
         // The local session controller must persist its reservation before synthesis.
         // A quote alone is not a spend; debit the allowance when the approved render starts.
         val multi = live && useMultiContext() && request.modelId == "eleven_v4_turbo" && disabledMultiEpoch != epoch
-        if (multi && estimate <= remaining) {
+        val preparedSocket = if (multi && estimate <= remaining) {
             // No text is sent here. Overlap the upgrade with the local durable reservation.
-            releaseLater(contextSocket(secret, request.modelId))
-        }
-        permit = Permit(request, secret, multi, live, epoch, estimate)
+            // Keep this exact attempt even if its handshake fails before the reservation is committed.
+            contextSocket(secret, request.modelId).also(::releaseLater)
+        } else null
+        permit = Permit(request, secret, multi, live, epoch, estimate, preparedSocket)
         return VoiceQuote(estimate, remaining)
     }
 
@@ -145,7 +147,7 @@ internal class ElevenLabsVoice(
     private fun renderApproved(approved: Permit, request: VoiceRequest, stillNeeded: () -> Boolean,
                                onPcm: (ByteArray) -> Unit): ByteArray {
         if (approved.multi) {
-            val socket = contextSocket(approved.secret, request.modelId)
+            val socket = approved.preparedSocket ?: contextSocket(approved.secret, request.modelId)
             try {
                 transportStatus = "Kalıcı ElevenLabs bağlantısı (deneysel)"
                 return socket.render(request, stillNeeded, onPcm, timing)
