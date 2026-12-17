@@ -6,6 +6,9 @@ import com.couchsubs.mobile.core.VoiceArchive
 import com.couchsubs.mobile.core.VoiceFailure
 import com.couchsubs.mobile.core.VoiceRequest
 import java.util.Base64
+import java.util.concurrent.CountDownLatch
+import java.io.ByteArrayOutputStream
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import okhttp3.Response
@@ -50,6 +53,46 @@ class ElevenLabsVoiceTest {
         }
     }
 
+    @Test fun liveChunksReachPlaybackBeforeFinalAndArchiveRemainsAtomic() {
+        MockWebServer().use { server ->
+            metadata(server)
+            val submissions = AtomicInteger()
+            val firstChunk = CountDownLatch(1)
+            val receivedBeforeFinal = AtomicBoolean(false)
+            val emptyBeforeFinal = AtomicBoolean(false)
+            server.enqueue(socket(submissions) { ws ->
+                ws.send(JSONObject().put("audio", base64(pcm.copyOfRange(0, 101))).toString())
+                receivedBeforeFinal.set(firstChunk.await(5, TimeUnit.SECONDS))
+                ws.send(JSONObject().put("audio", base64(pcm.copyOfRange(101, pcm.size))).put("is_final", true).toString())
+                ws.close(1000, null)
+            })
+            val archive = VoiceArchive(directory.newFolder())
+            var pending = false
+            val session = ProfessionalVoice(archive, provider(server), { pending }, { pending = it; true })
+            val chunks = ByteArrayOutputStream()
+            assertTrue(session.enable(100))
+            val wav = session.streamAudio(request, onPcm = {
+                chunks.write(it)
+                if (firstChunk.count > 0) {
+                    emptyBeforeFinal.set(archive.read(request) == null)
+                    firstChunk.countDown()
+                }
+            })
+            assertTrue(receivedBeforeFinal.get())
+            assertTrue(emptyBeforeFinal.get())
+            assertArrayEquals(pcm, chunks.toByteArray())
+            assertArrayEquals(VoiceArchive.fromPcm(pcm), wav)
+            assertArrayEquals(wav, archive.read(request))
+            session.stop()
+            var cachedChunks = 0
+            assertArrayEquals(wav, session.streamAudio(request, { cachedChunks++ }))
+            assertEquals(0, cachedChunks)
+            assertEquals(1, submissions.get())
+            assertEquals(4, server.requestCount)
+            assertFalse(session.state().uncertain)
+        }
+    }
+
     @Test fun disconnectAfterTextLeavesReservationAndNeverResends() {
         MockWebServer().use { server ->
             metadata(server)
@@ -61,7 +104,9 @@ class ElevenLabsVoiceTest {
             })
             val session = session(server)
             assertTrue(session.enable(100))
-            assertNull(session.audio(request))
+            val chunks = ByteArrayOutputStream()
+            assertNull(session.streamAudio(request, { chunks.write(it) }))
+            assertArrayEquals(pcm, chunks.toByteArray())
             assertTrue(session.state().uncertain)
             assertTrue(session.state().issue.orEmpty().contains("tamamlanmadan"))
             assertNull(session.audio(request))

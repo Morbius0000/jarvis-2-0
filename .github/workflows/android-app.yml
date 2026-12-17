@@ -3,7 +3,7 @@ name: android-app
 
 on:
   push:
-    branches: ["feat/android-jarvis-baseline"]
+    branches: ["feat/android-jarvis-baseline", "feat/android-jarvis-streaming"]
     # tv-webos ve tv-tizen: telefondan kurulum için uygulamaya gömülen Samsung paketi bunlardan derlenir.
     paths: ["couchsubs-android/**", "design/yeni-arayuz/**", "core/Sources/CouchSubsCore/Resources/**", "scripts/fetch-packs.py", "tv-webos/**", "tv-tizen/**", ".github/workflows/android-app.yml"]
   workflow_dispatch:
@@ -37,7 +37,7 @@ jobs:
             couchsubs-android/app/build/test-results
 
   apk:
-    if: github.ref == 'refs/heads/feat/android-jarvis-baseline'
+    if: github.ref == 'refs/heads/feat/android-jarvis-baseline' || github.ref == 'refs/heads/feat/android-jarvis-streaming'
     needs: test
     runs-on: ubuntu-latest
     steps:
@@ -85,7 +85,7 @@ jobs:
         run: |
           gradle assembleRelease -Pjarvis.allowNoBundledPacks=true -Pcouchsubs.abis=arm64-v8a -Pcouchsubs.patchChiaki=true -Pcouchsubs.requireTvPackages=true --no-daemon
           mkdir -p ../dist
-          apk=../dist/JARVIS-2.0.0-alpha.2-arm64.apk
+          apk=../dist/JARVIS-2.0.0-alpha.3-arm64.apk
           cp app/build/outputs/apk/release/*.apk "$apk"
           unzip -Z1 "$apk" | grep -Fx 'lib/arm64-v8a/libcouchsubs-jni.so'
           apksigner=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)

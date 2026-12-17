@@ -69,14 +69,20 @@ internal class ElevenLabsVoice(
 
     override fun synthesize(request: VoiceRequest): ByteArray = synthesize(request) { true }
 
-    override fun synthesize(request: VoiceRequest, stillNeeded: () -> Boolean): ByteArray {
+    override fun synthesize(request: VoiceRequest, stillNeeded: () -> Boolean): ByteArray =
+        synthesizeStreaming(request, stillNeeded) { }
+
+    override fun synthesizeStreaming(request: VoiceRequest, stillNeeded: () -> Boolean, onPcm: (ByteArray) -> Unit): ByteArray {
         val approved = permit
         permit = null
         if (approved?.first != request || approved.second != key()) {
             throw VoiceFailure("ElevenLabs anahtarı veya istek doğrulaması değişti.", beforeText = true)
         }
         val startedAt = System.nanoTime()
-        val dialogue = DialogueFrames()
+        val dialogue = DialogueFrames { chunk ->
+            // A local playback failure must not interrupt the paid provider request or the archive.
+            if (stillNeeded()) runCatching { onPcm(chunk) }
+        }
         val done = CountDownLatch(1)
         val lock = Any()
         var submitted = false
@@ -274,7 +280,7 @@ internal class ElevenLabsVoice(
 }
 
 /** The provider emits Base64 PCM and an explicit socket-final marker. A turn marker alone is insufficient. */
-internal class DialogueFrames {
+internal class DialogueFrames(private val onPcm: (ByteArray) -> Unit = {}) {
     private val pcm = ByteArrayOutputStream()
     val hasAudio get() = pcm.size() > 0
 
@@ -309,6 +315,7 @@ internal class DialogueFrames {
             }
             if (chunk.size > VoiceArchive.MAX_BYTES - pcm.size()) throw VoiceFailure("ElevenLabs ses uzunluğu arşiv sınırını aşıyor.")
             pcm.write(chunk)
+            if (chunk.isNotEmpty()) onPcm(chunk)
         }
         if (frame.opt("is_final") != true) return null
         if (pcm.size() < 2 || pcm.size() % 2 != 0) throw VoiceFailure("ElevenLabs tamamlanma mesajı geldi fakat PCM ses boş veya eksik.")

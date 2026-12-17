@@ -3,12 +3,15 @@ package com.couchsubs.mobile.service
 
 import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioTrack
 import android.media.MediaPlayer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.util.Log
 import com.couchsubs.mobile.Services
 import com.couchsubs.mobile.core.ProfessionalVoice
+import com.couchsubs.mobile.core.LivePcmBuffer
 import com.couchsubs.mobile.core.VoiceArchive
 import com.couchsubs.mobile.core.VoiceFailure
 import com.couchsubs.mobile.core.VoiceRequest
@@ -106,7 +109,25 @@ class PhoneDubber(context: Context) {
                         return@execute
                     }
                     val started = android.os.SystemClock.elapsedRealtime()
-                    val wav = professional.audio(request) { generation.get() == number } ?: return@execute
+                    // Only phone output can play incremental PCM; TV retains the verified WAV protocol.
+                    val stream = if (output == DubbingOutput.PHONE) LivePcmBuffer() else null
+                    var streamed = false
+                    val wav = try {
+                        if (stream == null) professional.audio(request) { generation.get() == number }
+                        else professional.streamAudio(request, onPcm = { chunk ->
+                            if (generation.get() == number && stream.append(chunk) && !streamed) {
+                                voicePlayer.execute { playLivePcm(number, stream, started) }
+                                streamed = true
+                            }
+                        }) { generation.get() == number }
+                    } catch (error: Exception) {
+                        stream?.finish(false)
+                        throw error
+                    }
+                    stream?.finish(wav != null)
+                    // A streamed line must not be played a second time as a completed WAV.
+                    // Cache hits do not invoke the PCM callback and still use the existing path.
+                    if (wav == null || streamed) return@execute
                     val readyAt = android.os.SystemClock.elapsedRealtime()
                     if (generation.get() != number) return@execute
                     voicePlayer.execute {
@@ -170,6 +191,77 @@ class PhoneDubber(context: Context) {
         done.values.forEach { it.countDown() }
         done.clear()
         server?.stopSpeech()
+    }
+
+    /** Runs on the existing serial playback worker, never on the WebSocket callback thread. */
+    private fun playLivePcm(number: Int, stream: LivePcmBuffer, started: Long) {
+        var track: AudioTrack? = null
+        try {
+            // A small prebuffer reduces underruns; don't delay very short completed lines.
+            while (generation.get() == number) {
+                val state = stream.state()
+                if (state.failed) return
+                if (state.size >= LIVE_PREBUFFER_BYTES || state.finished) break
+                Thread.sleep(10)
+            }
+            if (generation.get() != number || stream.state().failed) return
+            val minimum = AudioTrack.getMinBufferSize(VoiceArchive.RATE, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
+            check(minimum > 0)
+            val bufferBytes = maxOf(minimum, 4096)
+            val audio = AudioTrack.Builder()
+                .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+                .setAudioFormat(AudioFormat.Builder().setSampleRate(VoiceArchive.RATE)
+                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO).setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
+                .setBufferSizeInBytes(bufferBytes)
+                .setTransferMode(AudioTrack.MODE_STREAM).build()
+            track = audio
+            check(audio.state == AudioTrack.STATE_INITIALIZED)
+            var offset = 0
+            var playing = false
+            while (generation.get() == number) {
+                val state = stream.state()
+                if (state.failed) return
+                val data = stream.read(offset, 4096)
+                if (data == null) {
+                    if (state.finished && offset == state.size) break
+                    Thread.sleep(10)
+                    continue
+                }
+                var at = 0
+                while (at < data.size && generation.get() == number && !stream.state().failed) {
+                    val n = audio.write(data, at, data.size - at, AudioTrack.WRITE_NON_BLOCKING)
+                    check(n >= 0 && n % 2 == 0)
+                    if (n == 0) {
+                        Thread.sleep(5)
+                        continue
+                    }
+                    at += n
+                    offset += n
+                    if (!playing) {
+                        if (generation.get() != number || stream.state().failed) return
+                        audio.play()
+                        playing = true
+                        Log.d(TAG, "professional streaming_start_ms=${android.os.SystemClock.elapsedRealtime() - started}")
+                    }
+                }
+            }
+            // Drain the hardware buffer before releasing it, without blocking stop indefinitely.
+            if (playing && generation.get() == number && !stream.state().failed) {
+                val deadline = android.os.SystemClock.elapsedRealtime() + maxOf(2000L, bufferBytes * 1000L / (VoiceArchive.RATE * 2) + 1000L)
+                while (generation.get() == number && !stream.state().failed &&
+                    (audio.playbackHeadPosition.toLong() and 0xffffffffL) < offset / 2L &&
+                    android.os.SystemClock.elapsedRealtime() < deadline) Thread.sleep(10)
+            }
+        } catch (_: Exception) {
+            if (generation.get() == number) professional.report("Canlı ses oynatma hatası. Tamamlanan kayıt varsa WAV arşivinde korunur.")
+        } finally {
+            track?.let { audio ->
+                runCatching { audio.pause() }
+                runCatching { audio.flush() }
+                runCatching { audio.release() }
+            }
+        }
     }
 
     private fun playProfessional(number: Int, wav: ByteArray, output: DubbingOutput) {
@@ -262,6 +354,7 @@ class PhoneDubber(context: Context) {
         private const val TAG = "CouchSubsDubbing"
         /** Bekleyen en çok cümle (masaüstüyle aynı): fazlası eskiden başlayarak atlanır. */
         const val BACKLOG = 3
+        private const val LIVE_PREBUFFER_BYTES = 1280 // 40 ms at 16 kHz mono PCM16
         const val PREVIEW = "Merhaba, oyundaki karakterleri Türkçe seslendireceğim."
 
         /** RIFF/WAVE başlığından süre (ms); PCM değilse ya da başlık bozuksa null. */

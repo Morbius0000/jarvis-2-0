@@ -145,6 +145,9 @@ interface ProfessionalVoiceProvider {
     fun synthesize(request: VoiceRequest): ByteArray?
     fun synthesize(request: VoiceRequest, stillNeeded: () -> Boolean): ByteArray? =
         if (stillNeeded()) synthesize(request) else throw VoiceFailure("Ses isteği durduruldu.", beforeText = true)
+    /** Chunks are for playback only; the returned, finalized PCM is still required for archiving. */
+    fun synthesizeStreaming(request: VoiceRequest, stillNeeded: () -> Boolean, onPcm: (ByteArray) -> Unit): ByteArray? =
+        synthesize(request, stillNeeded)?.also { onPcm(it) }
 }
 
 /** A durable pending marker blocks new paid requests after an ambiguous result or process restart. */
@@ -186,13 +189,17 @@ class ProfessionalVoice(
     fun state(): State = synchronized(lock) { State(enabled, limit, reserved, pending() && !busy, issue) }
 
     fun audio(request: VoiceRequest, stillNeeded: () -> Boolean = { true }): ByteArray? =
-        render(request, previewLimit = null, stillNeeded)
+        render(request, previewLimit = null, stillNeeded, null)
+
+    /** Cache hits return the WAV without invoking onPcm or making a provider request. */
+    fun streamAudio(request: VoiceRequest, onPcm: (ByteArray) -> Unit, stillNeeded: () -> Boolean = { true }): ByteArray? =
+        render(request, previewLimit = null, stillNeeded, onPcm)
 
     /** A preview authorizes this one request and cannot open a live session. */
     fun preview(request: VoiceRequest, creditLimit: Int, stillNeeded: () -> Boolean): ByteArray? =
-        render(request, creditLimit, stillNeeded)
+        render(request, creditLimit, stillNeeded, null)
 
-    private fun render(request: VoiceRequest, previewLimit: Int?, stillNeeded: () -> Boolean): ByteArray? {
+    private fun render(request: VoiceRequest, previewLimit: Int?, stillNeeded: () -> Boolean, onPcm: ((ByteArray) -> Unit)?): ByteArray? {
         archive.read(request)?.let { report(null); return it }
         val ticket = synchronized(lock) {
             if (!stillNeeded() || busy) return null
@@ -235,7 +242,8 @@ class ProfessionalVoice(
             }
 
             val pcm = try {
-                provider.synthesize(request, ::authorized)
+                if (onPcm == null) provider.synthesize(request, ::authorized)
+                else provider.synthesizeStreaming(request, ::authorized, onPcm)
             } catch (error: VoiceFailure) {
                 if (error.beforeText) synchronized(lock) {
                     if (writePending(false)) reserved -= quote.credits
