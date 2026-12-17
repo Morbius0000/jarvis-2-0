@@ -519,6 +519,7 @@ class TranslationService : Service() {
     private var lastSignature = 0L
     private var lastReading = com.couchsubs.mobile.core.Reading.Empty
     private val nativePrompts = com.couchsubs.mobile.core.NativePromptTracker()
+    private val dubbingReadGuard = com.couchsubs.mobile.core.DubbingReadGuard()
     @Volatile private var lastOcrMs: Int? = null
     /** Süren altyazı okumasının başladığı an (hattın saatiyle); okuma yokken 0. */
     @Volatile private var readStartedAt = 0L
@@ -1042,6 +1043,7 @@ class TranslationService : Service() {
         }
         reader = SubtitleReader(settings.sourceLanguage)
         nativePrompts.reset()
+        dubbingReadGuard.reset()
         // Ekranda menü varken altyazı bekletilir; menü kapanınca bekletilen konuşma satırı gönderilir (#1240). Ek alanlar
         // haritanın yazısını okuduysa da harita menü sayılır (RegionWatcher.mapRecentlyRead, #1735): yer adları altyazıya
         // karışmaz.
@@ -1260,7 +1262,7 @@ class TranslationService : Service() {
             offerGamePhone(frame)
             // Okuma saniyede en çok 5 kez, telefon ısınınca daha seyrek (ReadPace; iPhone ile aynı).
             if (!reading.get() && com.couchsubs.mobile.core.ReadPace.waitMs(now, lastRead.takeIf { it > 0 }, thermal,
-                    live = settings.dubbingEnabled && (settings.nativeTurkishDubbing || settings.fastSubtitleDetection)) == 0L) {
+                    live = settings.dubbingEnabled && settings.fastSubtitleDetection) == 0L) {
                 val area = region
                 // Karenin geldiği an: gecikme buradan TV'ye gidene kadar ölçülür (hattın saatiyle).
                 val capturedAt = com.couchsubs.mobile.core.monotonicClock()
@@ -1939,7 +1941,10 @@ class TranslationService : Service() {
             // Bekleme ayarları çeviri sürerken de değişebilir (Ayarlar'daki kaydırıcılar); her karede güncel değer uygulanır.
             current.applyWaits(settings.misreadWaitMs, settings.partialWaitMs)
             val maxReuse = if (settings.fastSubtitleDetection || (settings.dubbingEnabled && settings.nativeTurkishDubbing)) FAST_MAX_REUSE else DEFAULT_MAX_REUSE
-            val reused = pixels.signature == lastSignature && reusedReads < maxReuse
+            val guarded = settings.dubbingEnabled && !demo
+            if (!guarded) dubbingReadGuard.reset()
+            val reused = pixels.signature == lastSignature && reusedReads < maxReuse &&
+                (!guarded || !dubbingReadGuard.needsFreshRead)
             reusedReads = if (reused) reusedReads + 1 else 0
             val started = com.couchsubs.mobile.core.monotonicClock()
             if (!reused) readStartedAt = started
@@ -1951,9 +1956,12 @@ class TranslationService : Service() {
             // Native interaction prompts intentionally bypass the dialogue-only HUD filter, but only on
             // explicit opt-in, within the selected OCR region, and never when dialogue or a menu is present.
             val promptsOn = settings.nativeTurkishDubbing && settings.nativePromptDubbing && settings.dubbingEnabled
-            val dialogueReading = if (promptsOn) com.couchsubs.mobile.core.Reading(result.lines.filterNot {
+            val dialogueReading = if (settings.nativeTurkishDubbing && settings.dubbingEnabled) com.couchsubs.mobile.core.Reading(result.lines.filterNot {
                 com.couchsubs.mobile.core.NativePromptTracker.command(it.text) != null
             }) else result
+            // Never count a reused OCR result as another independent confirmation.
+            // Hold a suspect frame, rather than publishing an empty subtitle or a paid garbled line.
+            if (guarded && !dubbingReadGuard.accept(dialogueReading, started, reused)) return
             if (promptsOn && !reused) {
                 val command = nativePrompts.observe(result.lines.map { it.text }, started,
                     blocked = detector.menu || unconfirmed || dialogueReading.lines.any { row -> row.text.any { it.isLetter() } })

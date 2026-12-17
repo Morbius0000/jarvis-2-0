@@ -46,7 +46,7 @@ internal fun ProfessionalDubbingSettings() {
     var confirmRecovery by remember { mutableStateOf<VoiceRequest?>(null) }
     var readPrompts by remember { mutableStateOf(settings.nativePromptDubbing) }
     if (settings.nativeTurkishDubbing) {
-        SwitchRow("Kısa oyun komutlarını seslendir", "Türkçe okuma alanındaki Al, Topla, Yerdekini al gibi kısa komutları da oku. Yeni sesler kredi kullanabilir.", readPrompts) {
+        SwitchRow("Kısa oyun komutlarını seslendir", "Türkçe okuma alanındaki kısa komutları düğme simgesi olmadan oku. Yeni sesler kredi kullanabilir.", readPrompts) {
             settings.nativePromptDubbing = it
             readPrompts = it
         }
@@ -111,6 +111,14 @@ internal fun ProfessionalDubbingSettings() {
         model = ElevenLabsVoice.models[it]
         settings.professionalModel = model
     }
+    var speed by remember { mutableStateOf(settings.professionalPlaybackPercent) }
+    val speeds = listOf(100, 105, 110, 115)
+    TileLabel("Telefon seslendirme hızı")
+    Segmented(listOf("1.00x", "1.05x", "1.10x", "1.15x"), speeds.indexOf(speed).coerceAtLeast(0)) {
+        speed = speeds[it]
+        settings.professionalPlaybackPercent = speed
+    }
+    Text("Yeni ve arşivdeki sesler için; ek ElevenLabs kredisi kullanılmaz. TV çıkışı değişmez.")
     VoiceProfilePicker(profiles[profile]) { profile = it }
     Field(voiceId, { voiceId = it }, "Voice ID")
     SecondaryButton("Ses kimliğini kaydet", enabled = ElevenLabsVoice.voiceId.matches(voiceId.trim())) {

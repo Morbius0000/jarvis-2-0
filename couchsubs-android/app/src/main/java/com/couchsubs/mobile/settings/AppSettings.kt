@@ -457,6 +457,11 @@ class AppSettings(context: Context) : AreaStore {
         get() = prefs.getString("dubbing.professional.model", null) ?: "eleven_v4_turbo"
         set(value) = prefs.edit().putString("dubbing.professional.model", value).apply()
 
+    /** Playback only: stored WAV and provider request identity are unchanged. */
+    var professionalPlaybackPercent: Int
+        get() = prefs.getInt("dubbing.professional.playbackPercent", 105).takeIf { it in setOf(100, 105, 110, 115) } ?: 105
+        set(value) = prefs.edit().putInt("dubbing.professional.playbackPercent", value.coerceIn(100, 115)).apply()
+
     var professionalProfiles: String
         get() = prefs.getString("dubbing.professional.profiles", null) ?: "{}"
         set(value) = prefs.edit().putString("dubbing.professional.profiles", value).apply()

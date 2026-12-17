@@ -47,11 +47,16 @@ internal class NativePromptTracker {
         private val commands = listOf("Yerdekini al", "Yerdeki eşyayı al", "Eşyayı al", "Al", "Topla",
             "İncele", "Ara", "Yağmala", "Konuş", "Etkileşime geç", "Tut", "Aç", "Tırman")
         private val byKey = commands.associateBy { it.lowercase(tr) }
-        private val button = Regex("^(?:[△▲○●□■×✕]|\\[[△▲○●□■×✕XO]\\])\\s*")
+        private val button = Regex("^(?:[△▲○●□■×✕✖✗]|\\[[△▲○●□■×✕✖✗XxOA]\\]|[XxAaOo]\\s+)\\s*")
         private val spaces = Regex("\\s+")
+        // Only known action phrases, not arbitrary sentences ending in "al".
+        private val objectAction = Regex("^[\\p{L}\\p{M}0-9'’ -]{2,70} (?:topla|eşyasını al|eşyayı al|tezgâhını kullan|tezgahını kullan)$")
         fun command(raw: String): String? {
             val clean = raw.trim().replaceFirst(button, "").trim().replace(spaces, " ")
-            return byKey[clean.lowercase(tr)]
+            val key = clean.lowercase(tr)
+            byKey[key]?.let { return it }
+            if (clean.split(' ').size in 2..7 && objectAction.matches(key)) return clean
+            return null
         }
     }
 }

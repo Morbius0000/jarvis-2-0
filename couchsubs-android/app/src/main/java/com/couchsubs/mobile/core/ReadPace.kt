@@ -11,7 +11,7 @@ package com.couchsubs.mobile.core
  */
 object ReadPace {
     const val BASE_INTERVAL_MS = 200L
-    const val LIVE_INTERVAL_MS = 125L
+    const val LIVE_INTERVAL_MS = 150L
     const val HOT_INTERVAL_MS = 500L
     const val CRITICAL_INTERVAL_MS = 1000L
 

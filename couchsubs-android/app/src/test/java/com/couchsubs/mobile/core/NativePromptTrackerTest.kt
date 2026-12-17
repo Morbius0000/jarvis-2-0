@@ -27,8 +27,17 @@ class NativePromptTrackerTest {
         assertEquals("Topla", t.observe(listOf("Topla"), 750, false))
     }
 
+    @Test fun controllerGlyphIsNotSpokenAndObjectCommandsKeepText() {
+        assertEquals("Topla", NativePromptTracker.command("X topla"))
+        assertEquals("Tıbbi Gökdiken Topla", NativePromptTracker.command("△ Tıbbi Gökdiken Topla"))
+        assertEquals("Gökçe Çiçek eşyasını al", NativePromptTracker.command("A Gökçe Çiçek eşyasını al"))
+        assertNull(NativePromptTracker.command("Aloy: X topla"))
+        assertNull(NativePromptTracker.command("X ışınları burada."))
+        assertNull(NativePromptTracker.command("Yerdekini al ve git"))
+    }
+
     @Test fun liveReadingRetainsThermalProtection() {
-        assertEquals(25L, ReadPace.waitMs(100, 0L, 0, live = true))
+        assertEquals(50L, ReadPace.waitMs(100, 0L, 0, live = true))
         assertEquals(100L, ReadPace.waitMs(100, 0L, 1, live = true))
         assertEquals(400L, ReadPace.waitMs(100, 0L, 2, live = true))
         assertEquals(900L, ReadPace.waitMs(100, 0L, 3, live = true))

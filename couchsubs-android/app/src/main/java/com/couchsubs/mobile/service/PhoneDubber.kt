@@ -244,6 +244,10 @@ class PhoneDubber(context: Context) {
                     if (!playing) {
                         if (generation.get() != number || stream.state().failed) return
                         audio.play()
+                        val speed = Services.settings.professionalPlaybackPercent / 100f
+                        if (speed != 1f) runCatching {
+                            audio.playbackParams = audio.playbackParams.setSpeed(speed).setPitch(1f)
+                        }.onFailure { Log.w(TAG, "Live PCM speed unsupported; normal playback retained", it) }
                         playing = true
                         Log.d(TAG, "professional streaming_start_ms=${android.os.SystemClock.elapsedRealtime() - started}")
                     }
@@ -281,6 +285,7 @@ class PhoneDubber(context: Context) {
             professional.report("Telefon ses için geçici dosya oluşturamadı.")
             return
         }
+        var actualSpeed = 1f
         try {
             file.writeBytes(wav)
             synchronized(playerLock) {
@@ -293,9 +298,14 @@ class PhoneDubber(context: Context) {
                     setDataSource(file.path)
                     prepare()
                     start()
+                    val speed = Services.settings.professionalPlaybackPercent / 100f
+                    if (speed != 1f) runCatching {
+                        playbackParams = playbackParams.setSpeed(speed).setPitch(1f)
+                        actualSpeed = speed
+                    }.onFailure { Log.w(TAG, "WAV speed unsupported; normal playback retained", it) }
                 }
             }
-            sleepUnlessStopped(number, duration + 100L)
+            sleepUnlessStopped(number, (duration / actualSpeed).toLong() + 100L)
         } catch (_: Exception) {
             professional.report("WAV arşive kaydedildi fakat telefon sesi oynatamadı.")
         } finally {
