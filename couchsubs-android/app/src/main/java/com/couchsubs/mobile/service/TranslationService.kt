@@ -503,6 +503,10 @@ class TranslationService : Service() {
     private val ocr = Executors.newSingleThreadExecutor { Thread(it, "CouchSubs OCR").apply { isDaemon = true } }
     private val background = Executors.newSingleThreadScheduledExecutor { Thread(it, "CouchSubs background").apply { isDaemon = true } }
     private val reading = AtomicBoolean(false)
+    private val rapidFrames = com.couchsubs.mobile.core.RapidFrameBuffer<RegionPixels> { a, b ->
+        a.width == b.width && a.height == b.height && a.left == b.left && a.top == b.top &&
+            a.nv21.contentEquals(b.nv21)
+    }
     private var lastRead = 0L
     /** Isı basamağı (SessionHealth.thermalLevel; 0 normal … 3 kritik); okuma sıklığı buna göre ([ReadPace]). */
     @Volatile private var thermal = 0
@@ -1239,7 +1243,10 @@ class TranslationService : Service() {
             // Isı yüksekken telefon kapalıyken GTA 6 telefon araması seyrekleşir ([com.couchsubs.mobile.core.ReadPace.phoneSearchFactor],
             // CS-3KAQR6; iPhone ile aynı).
             phoneTracker.thermal = thermal
-            if (!memory.takes) return@onFrame
+            if (!memory.takes) {
+                rapidFrames.clear()
+                return@onFrame
+            }
             if (screenRequested.compareAndSet(true, false)) startScreen(frame)
             else if (screenRefreshRequested.compareAndSet(true, false)) startScreen(frame, refresh = true)
             else followTick(frame, now)
@@ -1263,12 +1270,30 @@ class TranslationService : Service() {
             // Telefon izleyicisi altyazı okumasından önce bakar: telefon açık değilken onun bu aralıktaki araması altyazı
             // hattının da sonucudur, telefon kare iş parçacığında ikinci kez aranmaz ([GamePhoneTracker.unaided], CS-5KWE5M).
             offerGamePhone(frame)
-            // Okuma saniyede en çok 5 kez, telefon ısınınca daha seyrek (ReadPace; iPhone ile aynı).
-            if (!reading.get() && com.couchsubs.mobile.core.ReadPace.waitMs(now, lastRead.takeIf { it > 0 }, thermal,
-                    live = settings.dubbingEnabled && settings.fastSubtitleDetection &&
-                        ((settings.nativeTurkishDubbing && settings.extraDubbingOcrVerification) ||
-                            (settings.professionalDubbing && settings.smartSubtitleOcr && !demo))) == 0L) {
-                val area = region
+            // Sampling is independent of OCR availability. The actual recognizer keeps its
+            // original serial and thermal cadence. Special GTA phone/card paths still use
+            // the original live frame, because their metadata is frame-specific.
+            val area = region
+            val recall = settings.dubbingEnabled && settings.professionalDubbing &&
+                settings.rapidDialogueCapture && !demo && !playsGta6 && !detector.menu &&
+                !fullScreenArea && thermal < 2
+            val due = com.couchsubs.mobile.core.ReadPace.waitMs(now, lastRead.takeIf { it > 0 }, thermal,
+                live = settings.dubbingEnabled && settings.fastSubtitleDetection &&
+                    ((settings.nativeTurkishDubbing && settings.extraDubbingOcrVerification) ||
+                        (settings.professionalDubbing && (settings.smartSubtitleOcr || settings.rapidDialogueCapture) && !demo))) == 0L
+            val captureClock = com.couchsubs.mobile.core.monotonicClock()
+            val recallKey = listOf(sourceGeneration, area, frame.width, frame.height, reader, settings.sourceLanguage)
+            if (!recall) rapidFrames.clear()
+            else if (reading.get() || !due || rapidFrames.hasPending()) {
+                val offered = rapidFrames.offer(recallKey, captureClock) {
+                    // Cap memory before allocation; copy only ROI (decoder reuses its buffer).
+                    val estimated = (area.right - area.left) * frame.width * (area.bottom - area.top) * frame.height
+                    if (estimated > 450_000 || estimated <= 0) null
+                    else SubtitleReader.copyRegion(frame, area)
+                }
+                Services.dubber.liveStats.bufferOffer(offered.stored, offered.dropped)
+            }
+            if (!reading.get() && due) {
                 // Karenin geldiği an: gecikme buradan TV'ye gidene kadar ölçülür (hattın saatiyle).
                 val capturedAt = com.couchsubs.mobile.core.monotonicClock()
                 // Karede GTA 6 telefonu açıksa ekranındaki satırlar altyazı değildir; telefon seyrek aranır, bulunan yer
@@ -1339,10 +1364,22 @@ class TranslationService : Service() {
                         if (index < limit) buffer.get(index).toInt() and 0xFF else 0
                     }
                 } else null
-                SubtitleReader.copyRegion(frame, area)?.let { pixels ->
+                val buffered = if (recall) rapidFrames.take(recallKey, captureClock) else null
+                if (buffered != null) Services.dubber.liveStats.bufferTake(buffered.sample != null, buffered.dropped)
+                val sample = buffered?.sample
+                (sample?.value ?: SubtitleReader.copyRegion(frame, area))?.let { pixels ->
                     lastRead = now
                     reading.set(true)
-                    ocr.execute { read(pixels, area, capturedAt, phone, unconfirmed, cards) }
+                    val frameGeneration = sourceGeneration
+                    try {
+                        ocr.execute {
+                            if (frameGeneration != sourceGeneration || area != region || destroyed) {
+                                reading.set(false)
+                            } else read(pixels, area, sample?.capturedAt ?: capturedAt, phone, unconfirmed, cards)
+                        }
+                    } catch (_: java.util.concurrent.RejectedExecutionException) {
+                        reading.set(false)
+                    }
                 }
             }
             offerScreenText(frame)
@@ -1588,6 +1625,7 @@ class TranslationService : Service() {
         Backend.breadcrumb("sağlık: $line")
         com.couchsubs.mobile.translation.TranslationLog.write(line)
         trimMemory(beforeMb)
+        rapidFrames.clear()
         pipeline?.reset()
         resetGamePhone()
         regionWatcher?.reset()
@@ -1997,6 +2035,8 @@ class TranslationService : Service() {
             current.process(dialogueReading, area.box,
                 com.couchsubs.mobile.core.RegionSignature.of(pixels.nv21, pixels.width, pixels.height),
                 capturedAt, ocrMs, phone, reused = reused,
+                rapidDialogue = settings.dubbingEnabled && settings.professionalDubbing &&
+                    settings.rapidDialogueCapture && !demo && !detector.menu && !unconfirmed && phone == null && cards == null,
                 darkInk = com.couchsubs.mobile.core.InkTone.sampler(pixels.gray),
                 packageLook = com.couchsubs.mobile.core.PackageText.sampler(pixels.gray, pixels.color), unconfirmed = unconfirmed,
                 noticeCard = cards?.let { com.couchsubs.mobile.core.NoticeCard.sampler(it) })
@@ -2301,6 +2341,7 @@ class TranslationService : Service() {
 
     override fun onDestroy() {
         synchronized(lifecycle) { destroyed = true }
+        rapidFrames.clear()
         addressWatcher?.stop()
         addressWatcher = null
         Services.onLocalPacksChanged = null

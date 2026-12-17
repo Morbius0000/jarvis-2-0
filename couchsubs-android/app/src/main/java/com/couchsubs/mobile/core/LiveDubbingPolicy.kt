@@ -10,10 +10,17 @@ object LiveDubbingPolicy {
     fun expired(ageMs: Long): Boolean = ageMs >= MAX_UNSUBMITTED_AGE_MS
 
     /** Pitch-preserving playback rate; not a change to the provider request or WAV identity. */
-    fun speed(basePercent: Int, adaptive: Boolean, pending: Int, ageMs: Long): Float {
+    fun speed(basePercent: Int, adaptive: Boolean, pending: Int, ageMs: Long,
+              pendingSpeechMs: Long = -1L): Float {
         val base = basePercent.coerceIn(100, 115)
         if (!adaptive) return base / 100f
-        val target = when {
+        val target = if (pendingSpeechMs >= 0) when {
+            pendingSpeechMs >= 7000 || ageMs >= 8000 -> 125
+            pendingSpeechMs >= 4500 || ageMs >= 5000 -> 120
+            pendingSpeechMs >= 2500 || ageMs >= 3000 -> 115
+            pendingSpeechMs >= 700 || pending >= 1 -> 110
+            else -> base
+        } else when {
             pending >= 5 || ageMs >= 10_000 -> 125
             pending >= 3 || ageMs >= 6_000 -> 120
             pending >= 2 || ageMs >= 4_000 -> 115
@@ -41,12 +48,21 @@ class LiveDubbingStats {
     data class Snapshot(val frames: Int, val pairs: Int, val offered: Int, val queued: Int,
                         val prepared: Int, val played: Int, val skipped: Int, val failed: Int,
                         val hud: Int, val lastIssue: String,
-                        val smartFresh: Int = 0, val smartReused: Int = 0)
+                        val smartFresh: Int = 0, val smartReused: Int = 0,
+                        val bufferedFrames: Int = 0, val recoveredFrames: Int = 0, val droppedFrames: Int = 0)
     private var value = Snapshot(0,0,0,0,0,0,0,0,0,"")
     @Synchronized fun snapshot() = value
     @Synchronized fun smartOcr(reused: Boolean) {
         value = if (reused) value.copy(smartReused = value.smartReused + 1)
             else value.copy(smartFresh = value.smartFresh + 1)
+    }
+    @Synchronized fun bufferOffer(stored: Boolean, dropped: Int) {
+        value = value.copy(bufferedFrames = value.bufferedFrames + if (stored) 1 else 0,
+            droppedFrames = value.droppedFrames + dropped)
+    }
+    @Synchronized fun bufferTake(recovered: Boolean, dropped: Int) {
+        value = value.copy(recoveredFrames = value.recoveredFrames + if (recovered) 1 else 0,
+            droppedFrames = value.droppedFrames + dropped)
     }
     @Synchronized fun frame() { value = value.copy(frames = value.frames + 1) }
     @Synchronized fun pair() { value = value.copy(pairs = value.pairs + 1) }

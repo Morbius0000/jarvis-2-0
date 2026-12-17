@@ -524,7 +524,8 @@ class SubtitlePipeline(
     fun process(raw: Reading, area: TextBox, signature: ByteArray? = null, capturedAt: Long? = null, ocrMs: Int? = null,
                 phone: ScreenPhoneCard.Handset? = null, reused: Boolean = false, darkInk: ((TextBox) -> Boolean)? = null,
                 packageLook: ((TextBox, List<TextBox>) -> PackageText.Look?)? = null, unconfirmed: Boolean = false,
-                noticeCard: ((TextBox) -> TextBox?)? = null) {
+                noticeCard: ((TextBox) -> TextBox?)? = null,
+                rapidDialogue: Boolean = false) {
         frameAt = capturedAt
         frameOcrMs = ocrMs
         synchronized(lock) {
@@ -714,7 +715,8 @@ class SubtitlePipeline(
             val ownOnly = ownLines.isNotEmpty() && reading.lines.isEmpty() && OwnSubtitles.coversLine(ownLines, lastSentBox)
             // Karara bağlanmış satırlar karede hâlâ okunuyor mu (ekran değişti mi; [SettledText]).
             settled.observe(raw.lines.map { it.text }, now())
-            var action = if (ownOnly) StabilizerAction.None else stabilizer.feed(reading.text, signature, reading.box)
+            val rapid = rapidDialogue && !reused && RapidDialoguePolicy.accepts(reading, area, nativeTurkish())
+            var action = if (ownOnly) StabilizerAction.None else stabilizer.feed(reading.text, signature, reading.box, rapid)
             // Gecikme dökümü: kararlayıcının adayı bu karede başladıysa satır bu karede ilk kez okundu.
             if (stabilizer.candidateStartedAt != stabilizerSince) {
                 stabilizerSince = stabilizer.candidateStartedAt
@@ -802,7 +804,7 @@ class SubtitlePipeline(
                     null
                 }
                 StabilizerKind.TRANSLATE -> {
-                    translateOrHold(action.text!!, box)
+                    translateOrHold(action.text!!, box, rapid)
                 }
                 StabilizerKind.RESTORE -> {
                     lineLeft()
@@ -881,7 +883,7 @@ class SubtitlePipeline(
      * Bozuk ya da yarım olabilecek okuma hemen çevrilmez, kısa süre bekletilir; aynı satırın daha iyi okuması gelirse o
      * çevrilir. Temiz ve tam cümle ya da pakette bulunan satır beklemeden gider (Windows: TranslateOrHold).
      */
-    private fun translateOrHold(source: String, box: TextBox?): (() -> Unit)? {
+    private fun translateOrHold(source: String, box: TextBox?, rapid: Boolean = false): (() -> Unit)? {
         if (quietDrop(source, box)) return null
         if (restoreQueued(source)) return null
         nameRead(source)?.let { return it }
@@ -912,7 +914,7 @@ class SubtitlePipeline(
                 return null
             }
         }
-        if (packOnly() || !holdReadings) { lineLeft(); return enqueue(source, box) }
+        if (packOnly() || !holdReadings || rapid) { lineLeft(); return enqueue(source, box) }
         val packed = findPack(source) != null
         // Az önce çevrilen satırın daha iyi olmayan yeniden okuması yeni satır değildir (TV'de üst üste binmesin).
         val time = now()

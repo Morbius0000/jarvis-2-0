@@ -126,11 +126,12 @@ class SubtitleStabilizer(
      * [signature]: karenin bölge izi ([RegionSignature.of]); verilmezse boş okuma hep kalkma sayılır.
      * [box]: okunan yazının bölgedeki yeri (bölgenin kenarlarına oranla).
      */
-    fun feed(rawText: String, signature: ByteArray? = null, box: TextBox? = null): StabilizerAction {
+    fun feed(rawText: String, signature: ByteArray? = null, box: TextBox? = null,
+             rapidDialogue: Boolean = false): StabilizerAction {
         val time = now()
         val text = TextMatch.normalize(rawText)
         // 3 karakterden kısa okumalar (gürültü, tek simge) boş kare sayılır.
-        if (text.length < 3) {
+        if (text.length < 3 && !(rapidDialogue && text.length >= 2)) {
             candidate = ""
             candidateCount = 0
             val since = emptySince ?: time.also { emptySince = it }
@@ -157,7 +158,7 @@ class SubtitleStabilizer(
         // Daktilo efektinde metin büyürken aday değişir; noktalamayla biten satır ilk karede gider. Çöp gibi okunan satır
         // (altyazılar geçişte üst üste solarken karışan okuma) beklemeden gitmez; geçiş süresinden uzun kararlıysa gider.
         val ready = if (OcrNoise.looksGarbled(rawText)) candidateCount >= stableFrames && time - candidateSince >= GARBLED_STABLE_MS
-            else candidateCount >= stableFrames || endsSentence(rawText)
+            else rapidDialogue || candidateCount >= stableFrames || endsSentence(rawText)
         // Gönderilenin gürültülü yeniden okuması yeni satır değildir. Adlı gönderilen satırın ("JASON: …") renkli adı bir
         // karede okunamadıysa adsız okuması da aynı satırdır.
         if (isSame(text, sent) || isUnnamedReread(rawText, sentRaw)) {

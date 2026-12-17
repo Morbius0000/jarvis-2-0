@@ -45,10 +45,14 @@ class PhoneDubber(context: Context) {
     private val voiceWorker = voiceQueue("JARVIS voice preparation", LiveDubbingPolicy.PREPARATION_CAPACITY)
     private val voicePlayer = voiceQueue("JARVIS voice playback", LiveDubbingPolicy.PLAYBACK_CAPACITY)
     fun liveQueueDepth(): Pair<Int, Int> = voiceWorker.queue.size to voicePlayer.queue.size
-    private fun adaptiveSpeed(enqueuedAt: Long): Float = LiveDubbingPolicy.speed(
+    private val speechIds = java.util.concurrent.atomic.AtomicLong()
+    private val pendingSpeech = java.util.concurrent.ConcurrentHashMap<Long, Long>()
+    fun pendingSpeechMs(): Long = pendingSpeech.values.sum()
+    private fun adaptiveSpeed(enqueuedAt: Long, id: Long? = null): Float = LiveDubbingPolicy.speed(
         Services.settings.professionalPlaybackPercent, Services.settings.adaptiveDubbingSpeed,
         voiceWorker.queue.size + voicePlayer.queue.size,
-        android.os.SystemClock.elapsedRealtime() - enqueuedAt)
+        android.os.SystemClock.elapsedRealtime() - enqueuedAt,
+        if (id == null) -1 else pendingSpeech.entries.sumOf { if (it.key == id) 0L else it.value })
     private val generation = AtomicInteger()
     private val playerLock = Any()
     private var player: MediaPlayer? = null
@@ -120,8 +124,13 @@ class PhoneDubber(context: Context) {
                     professional.report("Karakter için ses ataması veya varsayılan Voice ID eksik.")
                     continue
                 }
+                val speechId = speechIds.incrementAndGet()
+                // Rough estimate until finalized PCM supplies the actual duration.
+                pendingSpeech[speechId] = (request.text.length * 65L).coerceIn(350L, 30_000L)
                 try {
                     voiceWorker.execute {
+                        var handedOff = false
+                        try {
                         fun active() = generation.get() == number
                         fun age() = android.os.SystemClock.elapsedRealtime() - enqueuedAt
                         // Backpressure only on the preparation worker, never the OCR/capture thread.
@@ -145,10 +154,13 @@ class PhoneDubber(context: Context) {
                             if (!active()) { liveStats.skip("Oturum değişti."); return false }
                             return try {
                                 voicePlayer.execute {
-                                    if (!active()) liveStats.skip("Oturum değişti.")
-                                    else if (task()) liveStats.played()
-                                    else liveStats.fail("Ses oynatma tamamlanmadı veya oturum durdu.")
+                                    try {
+                                        if (!active()) liveStats.skip("Oturum değişti.")
+                                        else if (task()) liveStats.played()
+                                        else liveStats.fail("Ses oynatma tamamlanmadı veya oturum durdu.")
+                                    } finally { pendingSpeech.remove(speechId) }
                                 }
+                                handedOff = true
                                 true
                             } catch (_: RejectedExecutionException) {
                                 liveStats.fail("Oynatma kuyruğu dolu; tamamlanan ses arşivde kalır.")
@@ -159,7 +171,7 @@ class PhoneDubber(context: Context) {
                             if (stream == null) professional.audio(request, ::active)
                             else professional.streamAudio(request, onPcm = { chunk ->
                                 if (active() && stream.append(chunk) && !streamed && !rejected) {
-                                    streamed = schedulePlayback { playLivePcm(number, stream, started, enqueuedAt) }
+                                    streamed = schedulePlayback { playLivePcm(number, stream, started, enqueuedAt, speechId) }
                                     rejected = !streamed
                                 }
                             }, stillNeeded = ::active)
@@ -173,11 +185,16 @@ class PhoneDubber(context: Context) {
                             liveStats.fail(professional.state().issue ?: "Ses hazırlanamadı.")
                             return@execute
                         }
+                        VoiceArchive.durationMs(wav)?.let { duration ->
+                            pendingSpeech.computeIfPresent(speechId) { _, _ -> duration.toLong() }
+                        }
                         liveStats.prepared()
-                        if (!streamed && !rejected) schedulePlayback { playProfessional(number, wav, output, enqueuedAt) }
+                        if (!streamed && !rejected) schedulePlayback { playProfessional(number, wav, output, enqueuedAt, speechId) }
+                        } finally { if (!handedOff) pendingSpeech.remove(speechId) }
                     }
                     liveStats.queued()
                 } catch (_: RejectedExecutionException) {
+                    pendingSpeech.remove(speechId)
                     liveStats.skip("Hazırlama kuyruğu dolu; yeni replik için kredi harcanmadı.")
                 }
             }
@@ -239,6 +256,7 @@ class PhoneDubber(context: Context) {
         val cancelled = mutableListOf<Runnable>()
         voiceWorker.queue.drainTo(cancelled)
         voicePlayer.queue.drainTo(cancelled)
+        pendingSpeech.clear()
         liveStats.skip("Oturum durduruldu; bekleyen işler iptal edildi.", cancelled.size)
         runCatching { tts.stop() }
         done.values.forEach { it.countDown() }
@@ -247,7 +265,8 @@ class PhoneDubber(context: Context) {
     }
 
     /** Runs on the existing serial playback worker, never on the WebSocket callback thread. */
-    private fun playLivePcm(number: Int, stream: LivePcmBuffer, started: Long, enqueuedAt: Long): Boolean {
+    private fun playLivePcm(number: Int, stream: LivePcmBuffer, started: Long, enqueuedAt: Long,
+                            speechId: Long): Boolean {
         var track: AudioTrack? = null
         try {
             // A small prebuffer reduces underruns; don't delay very short completed lines.
@@ -294,7 +313,7 @@ class PhoneDubber(context: Context) {
                     if (!playing) {
                         if (generation.get() != number || stream.state().failed) return false
                         audio.play()
-                        val speed = adaptiveSpeed(enqueuedAt)
+                        val speed = adaptiveSpeed(enqueuedAt, speechId)
                         if (speed != 1f) runCatching {
                             audio.playbackParams = audio.playbackParams.setSpeed(speed).setPitch(1f)
                         }.onFailure { Log.w(TAG, "Live PCM speed unsupported; normal playback retained", it) }
@@ -325,7 +344,7 @@ class PhoneDubber(context: Context) {
     }
 
     private fun playProfessional(number: Int, wav: ByteArray, output: DubbingOutput,
-                                 enqueuedAt: Long? = null): Boolean {
+                                 enqueuedAt: Long? = null, speechId: Long? = null): Boolean {
         val duration = VoiceArchive.durationMs(wav) ?: return false
         if (output == DubbingOutput.TV) {
             synchronized(playerLock) {
@@ -356,7 +375,7 @@ class PhoneDubber(context: Context) {
                     setDataSource(file.path)
                     prepare()
                     start()
-                    val speed = enqueuedAt?.let(::adaptiveSpeed) ?: (Services.settings.professionalPlaybackPercent / 100f)
+                    val speed = enqueuedAt?.let { adaptiveSpeed(it, speechId) } ?: (Services.settings.professionalPlaybackPercent / 100f)
                     if (speed != 1f) runCatching {
                         playbackParams = playbackParams.setSpeed(speed).setPitch(1f)
                         actualSpeed = speed

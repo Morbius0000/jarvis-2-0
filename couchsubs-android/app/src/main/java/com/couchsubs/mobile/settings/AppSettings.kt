@@ -467,6 +467,10 @@ class AppSettings(context: Context) : AreaStore {
 
     /** Playback only: stored WAV and provider request identity are unchanged. */
     /** Recall-first exact frame tracking; old reader remains available. */
+    var rapidDialogueCapture: Boolean
+        get() = prefs.getBoolean("dubbing.professional.rapidDialogueCapture", true)
+        set(value) = prefs.edit().putBoolean("dubbing.professional.rapidDialogueCapture", value).apply()
+
     var smartSubtitleOcr: Boolean
         get() = prefs.getBoolean("dubbing.professional.smartSubtitleOcr", true)
         set(value) = prefs.edit().putBoolean("dubbing.professional.smartSubtitleOcr", value).apply()

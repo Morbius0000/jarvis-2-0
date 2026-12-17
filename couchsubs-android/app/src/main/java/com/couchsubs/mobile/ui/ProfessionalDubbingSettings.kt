@@ -98,6 +98,11 @@ internal fun ProfessionalDubbingSettings() {
     }
     if (!professional) return
 
+    var rapidCapture by remember { mutableStateOf(settings.rapidDialogueCapture) }
+    SwitchRow("Kısa replik tamponu (deneysel)", "OCR meşgulken seçili alanın kısa süreli karelerini saklar; güvenilir kısa diyalogları erken kabul eder. Isı koruması ve GTA 6 özel ekran akışı korunur.", rapidCapture) {
+        settings.rapidDialogueCapture = it
+        rapidCapture = it
+    }
     var smartOcr by remember { mutableStateOf(settings.smartSubtitleOcr) }
     SwitchRow("Hızlı replik önceliği (deneysel)", "Bir parlaklık pikseli bile değişirse gerçek OCR yapılır. Kısa veya belirsiz replikler yeniden kullanılmaz. Hızlı okuma açıksa normal ısıda 150 ms hedeflenir; ısı koruması sürer.", smartOcr) {
         settings.smartSubtitleOcr = it
@@ -145,7 +150,7 @@ internal fun ProfessionalDubbingSettings() {
         settings.professionalPlaybackPercent = speed
     }
     var adaptive by remember { mutableStateOf(settings.adaptiveDubbingSpeed) }
-    SwitchRow("Akıllı konuşma hızı", "Replik birikirse temel hızdan 1.25x'e kadar çıkar. Sakin konuşmada temel hız korunur.", adaptive) {
+    SwitchRow("Akıllı konuşma hızı", "Bekleyen ses süresi ve replik yaşı arttıkça temel hızdan 1.25x'e kadar çıkar. Sakin konuşmada temel hız korunur.", adaptive) {
         settings.adaptiveDubbingSpeed = it
         adaptive = it
     }
@@ -257,6 +262,8 @@ internal fun ProfessionalDubbingSettings() {
     }
     TileLabel("Canlı dublaj tanılama (uygulama açılışından beri)")
     Text(transport)
+    Text("Kare tamponu: alınan ${stats.bufferedFrames} · OCR'a aktarılan ${stats.recoveredFrames} · süre/kapasite nedeniyle çıkarılan ${stats.droppedFrames}")
+    Text("Bekleyen ses (tahmini/ölçülen): ${dubber.pendingSpeechMs() / 1000.0} sn")
     Text("Hızlı replik OCR: gerçek okuma ${stats.smartFresh} · birebir kare yeniden kullanımı ${stats.smartReused}")
     Text("Yazılı OCR kareleri: ${stats.frames} · Altyazı kayıtları: ${stats.pairs} · HUD filtreleri: ${stats.hud}")
     Text("Ses istekleri: ${stats.offered} · Kuyruğa alınan: ${stats.queued} · Hazırlanan: ${stats.prepared} · Oynatılan: ${stats.played}")
