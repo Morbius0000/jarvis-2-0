@@ -3,22 +3,29 @@ package com.couchsubs.mobile.service
 
 import com.couchsubs.mobile.core.ProfessionalVoiceProvider
 import com.couchsubs.mobile.core.VoiceArchive
+import com.couchsubs.mobile.core.VoiceFailure
 import com.couchsubs.mobile.core.VoiceQuote
 import com.couchsubs.mobile.core.VoiceRequest
 import com.couchsubs.mobile.core.readUpTo
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.RequestBody
-import okhttp3.RequestBody.Companion.toRequestBody
-import okio.BufferedSink
-import org.json.JSONArray
-import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.util.Base64
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.math.ceil
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import okio.ByteString
+import org.json.JSONArray
+import org.json.JSONException
+import org.json.JSONObject
 
 internal class ElevenLabsVoice(
     private val key: () -> String?,
+    private val endpoint: String = "https://api.elevenlabs.io",
     private val timing: (firstAudioMs: Long, completeMs: Long) -> Unit = { _, _ -> },
 ) : ProfessionalVoiceProvider {
     private val client = OkHttpClient.Builder()
@@ -28,84 +35,287 @@ internal class ElevenLabsVoice(
         .callTimeout(12, TimeUnit.SECONDS)
         .build()
 
-    // ProfessionalVoice serializes these calls. A key changed in the UI cannot redirect a reserved request.
-    private var verifiedKey: String? = null
+    private data class Model(val rate: Double, val maxChars: Long)
+    private data class Cached<T>(val value: T, val at: Long) {
+        fun fresh(now: Long, age: Long) = now - at in 0 until age
+    }
 
-    override fun quote(request: VoiceRequest): VoiceQuote? {
-        verifiedKey = null
-        if (request.modelId !in models || !voiceId.matches(request.voiceId) || request.text.isBlank()) return null
-        val secret = key()?.takeIf { it.isNotBlank() } ?: return null
-        val account = JSONObject(get("/v1/user", secret)).getJSONObject("subscription")
-        if (account.getString("status") != "active" || account.getBoolean("allowed_to_extend_character_limit") ||
-            account.getDouble("max_credit_limit_extension") != 0.0 ||
-            account.getLong("next_character_count_reset_unix") <= System.currentTimeMillis() / 1000) return null
+    private val metadataLock = Any()
+    private var metadataKey: String? = null
+    private var catalogue: Cached<Map<String, Model>>? = null
+    private val voices = LinkedHashMap<String, Cached<Unit>>()
+    @Volatile private var permit: Pair<VoiceRequest, String>? = null
+
+    /** Uses metadata GETs only, even when a live session is enabled. */
+    fun checkConnection(request: VoiceRequest?): String {
+        val secret = secret()
+        val remaining = checkAccount(secret)
+        if (request == null) return "Hesap bağlantısı doğrulandı. Kalan kredi: $remaining. Model ve ses denetimi için bir Voice ID girin."
+        val estimate = metadata(request, secret, refresh = true)
+        if (remaining < estimate) throw VoiceFailure("ElevenLabs kredisi yetersiz: $remaining kaldı, $estimate gerekiyor.")
+        return "Hesap, model ve Voice ID doğrulandı. Kalan kredi: $remaining. Örnek replik üst sınırı: $estimate kredi."
+    }
+
+    override fun quote(request: VoiceRequest): VoiceQuote {
+        permit = null
+        val secret = secret()
+        // Fetch quota on every reservation, including changes made by another device.
+        val remaining = checkAccount(secret)
+        if (remaining == 0L) throw VoiceFailure("ElevenLabs hesap kredisi kalmadı.")
+        val estimate = metadata(request, secret, refresh = false)
+        permit = request to secret
+        return VoiceQuote(estimate, remaining)
+    }
+
+    override fun synthesize(request: VoiceRequest): ByteArray = synthesize(request) { true }
+
+    override fun synthesize(request: VoiceRequest, stillNeeded: () -> Boolean): ByteArray {
+        val approved = permit
+        permit = null
+        if (approved?.first != request || approved.second != key()) {
+            throw VoiceFailure("ElevenLabs anahtarı veya istek doğrulaması değişti.", beforeText = true)
+        }
+        val startedAt = System.nanoTime()
+        val dialogue = DialogueFrames()
+        val done = CountDownLatch(1)
+        val lock = Any()
+        var submitted = false
+        var firstAt: Long? = null
+        var result: Result<ByteArray>? = null
+
+        fun fail(message: String) {
+            synchronized(lock) {
+                if (result != null) return
+                result = Result.failure(VoiceFailure(message, beforeText = !submitted))
+                done.countDown()
+            }
+        }
+
+        val listener = object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                synchronized(lock) {
+                    if (result != null) return
+                    if (!stillNeeded()) {
+                        fail("Ses isteği gönderilmeden durduruldu.")
+                        return
+                    }
+                    val begin = JSONObject().put("voices", JSONArray().put(request.voiceId))
+                    val input = JSONObject().put("voice_id", request.voiceId).put("text", request.text)
+                    val line = JSONObject().put("inputs", JSONArray().put(input))
+                    if (!webSocket.send(begin.toString()) || !stillNeeded()) {
+                        fail("ElevenLabs ses oturumu başlatılamadı veya durduruldu.")
+                        return
+                    }
+                    if (!webSocket.send(line.toString())) {
+                        fail("ElevenLabs ses isteği gönderilemedi.")
+                        return
+                    }
+                    submitted = true
+                    if (!webSocket.send(JSONObject().put("close_socket", true).toString())) {
+                        fail("ElevenLabs kapanış isteği gönderilemedi.")
+                    }
+                }
+            }
+
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                synchronized(lock) {
+                    if (result != null) return
+                    try {
+                        val pcm = dialogue.receive(text)
+                        if (firstAt == null && dialogue.hasAudio) firstAt = System.nanoTime()
+                        if (pcm != null) {
+                            result = Result.success(pcm)
+                            done.countDown()
+                        }
+                    } catch (error: VoiceFailure) {
+                        fail(error.userMessage)
+                    }
+                }
+            }
+
+            override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                fail("ElevenLabs beklenmeyen ikili WebSocket mesajı gönderdi.")
+            }
+
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                fail("ElevenLabs ses tamamlanmadan bağlantıyı kapattı (WS $code).")
+                webSocket.close(1000, null)
+            }
+
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                fail(if (response != null) httpIssue("WebSocket bağlantısı", response.code)
+                    else "ElevenLabs WebSocket bağlantısı kesildi veya zaman aşımına uğradı.")
+            }
+        }
+
+        val url = "$endpoint/v1/text-to-dialogue/stream-input?model_id=${request.modelId}&output_format=pcm_16000"
+        val socket = client.newWebSocket(Request.Builder().url(url).header("xi-api-key", approved.second).build(), listener)
+        try {
+            if (!done.await(18, TimeUnit.SECONDS)) fail("ElevenLabs ses tamamlanmadan zaman aşımına uğradı.")
+            val pcm = synchronized(lock) { checkNotNull(result).getOrThrow() }
+            timing(((firstAt ?: startedAt) - startedAt) / 1_000_000, (System.nanoTime() - startedAt) / 1_000_000)
+            socket.close(1000, null)
+            return pcm
+        } finally {
+            // Abort a failed or incomplete handshake. A finalized stream already has a close frame queued.
+            if (synchronized(lock) { result?.isSuccess != true }) socket.cancel()
+        }
+    }
+
+    private fun secret() = key()?.takeIf { it.isNotBlank() } ?: throw VoiceFailure("ElevenLabs API anahtarı kaydedilmemiş.")
+
+    private fun checkAccount(secret: String): Long = parse("Hesap") {
+        val account = JSONObject(get("/v1/user", secret, "Hesap")).getJSONObject("subscription")
+        if (account.getString("status") != "active") throw VoiceFailure("ElevenLabs aboneliği aktif değil.")
+        // The current overage field is authoritative. Older responses can expose a legacy flag too.
+        val extension = account.get("max_credit_limit_extension")
+        if (extension !is Number || extension.toDouble() != 0.0 || account.optBoolean("allowed_to_extend_character_limit")) {
+            throw VoiceFailure("ElevenLabs ek harcaması açık veya sınırı doğrulanamadı. Hesapta kullanım aşımını kapatın.")
+        }
         val limit = account.getLong("character_limit")
         val used = account.getLong("character_count")
-        if (limit <= 0 || used !in 0..limit) return null
-
-        val listed = JSONArray(get("/v1/models", secret))
-        val model = (0 until listed.length()).asSequence().map(listed::getJSONObject)
-            .firstOrNull { it.optString("model_id") == request.modelId } ?: return null
-        val languages = model.getJSONArray("languages")
-        if (!model.getBoolean("can_do_text_to_speech") ||
-            (0 until languages.length()).none { languages.getJSONObject(it).optString("language_id") == "tr" } ||
-            request.text.length > model.getLong("maximum_text_length_per_request")) return null
-        val rate = model.getJSONObject("model_rates").getDouble("character_cost_multiplier")
-        if (!rate.isFinite() || rate <= 0 || rate > 10) return null
-
-        val voice = JSONObject(get("/v1/voices/${request.voiceId}", secret))
-        if (voice.getString("voice_id") != request.voiceId || voice.getString("category") !in safeCategories) return null
-        val sharing = voice.optJSONObject("sharing")
-        if (voice.has("sharing") && !voice.isNull("sharing") &&
-            (sharing == null || sharing.getDouble("fiat_rate") != 0.0 || sharing.getDouble("rate") != 0.0)) return null
-        verifiedKey = secret
-        return VoiceQuote(ceil(request.text.toByteArray(Charsets.UTF_8).size * rate).toInt(), limit - used)
+        if (limit < 0 || used < 0) throw VoiceFailure("ElevenLabs hesap kredileri doğrulanamadı.")
+        (limit - used).coerceAtLeast(0)
     }
 
-    override fun synthesize(request: VoiceRequest): ByteArray? {
-        val secret = verifiedKey ?: return null
-        verifiedKey = null
-        val body = JSONObject().put("model_id", request.modelId).put("language_code", "tr")
-            .put("inputs", JSONArray().put(JSONObject().put("voice_id", request.voiceId).put("text", request.text)))
-        val json = body.toString().toRequestBody("application/json".toMediaType())
-        val once = object : RequestBody() {
-            override fun contentType() = json.contentType()
-            override fun contentLength() = json.contentLength()
-            override fun writeTo(sink: BufferedSink) = json.writeTo(sink)
-            override fun isOneShot() = true
+    private fun metadata(request: VoiceRequest, secret: String, refresh: Boolean): Int = synchronized(metadataLock) {
+        if (request.modelId !in models) throw VoiceFailure("Seçilen ElevenLabs modeli tanınmıyor.")
+        if (!voiceId.matches(request.voiceId)) throw VoiceFailure("Voice ID biçimi geçersiz.")
+        if (request.text.isBlank()) throw VoiceFailure("Seslendirilecek replik boş.")
+        if (secret != metadataKey) {
+            metadataKey = secret
+            catalogue = null
+            voices.clear()
         }
-        val message = request("/v1/text-to-dialogue/stream?output_format=pcm_16000", secret).post(once).build()
-        val startedAt = System.nanoTime()
+        val now = System.nanoTime()
+        val known = catalogue?.takeIf { !refresh && it.fresh(now, TimeUnit.MINUTES.toNanos(2)) }?.value
+            ?: fetchModels(secret).also { catalogue = Cached(it, System.nanoTime()) }
+        val model = known[request.modelId] ?: throw VoiceFailure("Seçilen ElevenLabs modeli bu hesapta listelenmiyor veya Türkçe sesi desteklemiyor.")
+        if (!model.rate.isFinite() || model.rate <= 0 || model.rate > 10 || model.maxChars <= 0) {
+            throw VoiceFailure("Seçilen ElevenLabs modelinin tarifesi veya metin sınırı doğrulanamadı.")
+        }
+        if (request.text.length > model.maxChars) throw VoiceFailure("Replik seçilen modelin metin sınırını aşıyor.")
+        if (refresh || voices[request.voiceId]?.fresh(now, TimeUnit.SECONDS.toNanos(45)) != true) {
+            voices.remove(request.voiceId)
+            checkVoice(request.voiceId, secret)
+            while (voices.size >= 16) voices.remove(voices.keys.first())
+            voices[request.voiceId] = Cached(Unit, System.nanoTime())
+        }
+        ceil(request.text.toByteArray(Charsets.UTF_8).size * model.rate).toInt()
+    }
+
+    private fun fetchModels(secret: String): Map<String, Model> = parse("Model") {
+        val rows = JSONArray(get("/v1/models", secret, "Model"))
+        buildMap {
+            for (index in 0 until rows.length()) {
+                val model = rows.getJSONObject(index)
+                val id = model.optString("model_id")
+                if (id !in models || !model.optBoolean("can_do_text_to_speech")) continue
+                val languages = model.optJSONArray("languages") ?: continue
+                if ((0 until languages.length()).none { languages.getJSONObject(it).optString("language_id") == "tr" }) continue
+                val rate = model.optJSONObject("model_rates")?.optDouble("character_cost_multiplier") ?: Double.NaN
+                val max = model.optLong("maximum_text_length_per_request")
+                put(id, Model(rate, max))
+            }
+        }
+    }
+
+    private fun checkVoice(id: String, secret: String) = parse("Voice ID") {
+        val voice = JSONObject(get("/v1/voices/$id", secret, "Voice ID"))
+        if (voice.getString("voice_id") != id) throw VoiceFailure("ElevenLabs farklı bir Voice ID döndürdü.")
+        if (voice.optString("category") !in setOf("premade", "professional")) {
+            throw VoiceFailure("Voice ID mevcut. Bu ses kategorisi JARVIS kredi koruması kapsamı dışında.")
+        }
+        if (voice.has("sharing") && !voice.isNull("sharing")) {
+            val sharing = voice.optJSONObject("sharing")
+            if (sharing == null || sharing.optDouble("fiat_rate") != 0.0 || sharing.optDouble("rate") != 0.0) {
+                throw VoiceFailure("Voice ID için ek ses ücreti var veya ücret doğrulanamadı.")
+            }
+        }
+    }
+
+    private fun <T> parse(stage: String, block: () -> T): T = try {
+        block()
+    } catch (_: JSONException) {
+        throw VoiceFailure("ElevenLabs $stage yanıtında gerekli alanlar bulunamadı.")
+    }
+
+    private fun get(path: String, secret: String, stage: String): String = try {
+        val message = Request.Builder().url("$endpoint$path").header("xi-api-key", secret).build()
         client.newCall(message).execute().use { reply ->
-            val format = reply.header("Content-Type")?.substringBefore(';')?.trim()
-            if (!reply.isSuccessful || format !in pcmTypes) return null
-            val stream = reply.body?.byteStream() ?: return null
-            val first = stream.read()
-            if (first < 0) return null
-            val firstAt = System.nanoTime()
-            val bytes = byteArrayOf(first.toByte()) + stream.readUpTo(VoiceArchive.MAX_BYTES)
-            timing((firstAt - startedAt) / 1_000_000, (System.nanoTime() - startedAt) / 1_000_000)
-            return bytes
+            if (!reply.isSuccessful) throw VoiceFailure(httpIssue(stage, reply.code))
+            val bytes = reply.body?.byteStream()?.readUpTo(MAX_METADATA + 1)
+            if (bytes == null || bytes.size > MAX_METADATA) throw VoiceFailure("ElevenLabs $stage yanıt boyutu geçersiz.")
+            bytes.decodeToString()
         }
+    } catch (_: IOException) {
+        throw VoiceFailure("ElevenLabs $stage bağlantısı kurulamadı veya zaman aşımına uğradı.")
     }
-
-    private fun get(path: String, secret: String): String {
-        client.newCall(request(path, secret).build()).execute().use { reply ->
-            check(reply.isSuccessful)
-            val bytes = checkNotNull(reply.body).byteStream().readUpTo(MAX_METADATA + 1)
-            check(bytes.size <= MAX_METADATA)
-            return bytes.decodeToString()
-        }
-    }
-
-    private fun request(path: String, secret: String) =
-        Request.Builder().url("https://api.elevenlabs.io$path").header("xi-api-key", secret)
 
     companion object {
         val models = listOf("eleven_v4_turbo", "eleven_v4")
         val voiceId = Regex("[A-Za-z0-9_-]{8,100}")
         private const val MAX_METADATA = 1_048_576
-        private val safeCategories = setOf("premade", "professional")
-        private val pcmTypes = setOf("audio/pcm", "audio/x-pcm", "application/octet-stream")
+
+        private fun httpIssue(stage: String, code: Int): String {
+            val reason = when (code) {
+                401 -> "API anahtarı veya erişim kapsamı reddedildi"
+                402 -> "kredi veya abonelik gerekli"
+                403 -> "API anahtarının, hesabın veya planın izni yok"
+                404 -> "ses veya uç nokta bulunamadı"
+                422 -> "model veya istek parametreleri reddedildi"
+                429 -> "kota veya istek sınırı aşıldı"
+                in 500..599 -> "sağlayıcı hizmet hatası"
+                else -> "istek reddedildi"
+            }
+            return "ElevenLabs $stage: $reason (HTTP $code)."
+        }
+    }
+}
+
+/** The provider emits Base64 PCM and an explicit socket-final marker. A turn marker alone is insufficient. */
+internal class DialogueFrames {
+    private val pcm = ByteArrayOutputStream()
+    val hasAudio get() = pcm.size() > 0
+
+    fun receive(text: String): ByteArray? {
+        if (text.length > MAX_MESSAGE) throw VoiceFailure("ElevenLabs WebSocket mesajı çok büyük.")
+        val frame = try {
+            JSONObject(text)
+        } catch (_: JSONException) {
+            throw VoiceFailure("ElevenLabs WebSocket JSON mesajı geçersiz.")
+        }
+        if (frame.has("error")) {
+            // Provider messages can echo input or credentials. Display a stable, recognized identifier only.
+            val id = frame.optString("error")
+            val reason = when (id) {
+                "authentication_required", "invalid_api_key", "invalid_api_key_permissions" -> "kimlik doğrulama veya anahtar izni"
+                "quota_exceeded", "insufficient_credits", "payment_required" -> "hesap kredisi"
+                "voice_not_found", "invalid_voice_id" -> "Voice ID erişimi"
+                "model_not_found", "invalid_model_id", "unsupported_model" -> "model erişimi"
+                "invalid_message", "validation_error", "invalid_request" -> "mesaj biçimi veya parametre"
+                "rate_limit_exceeded", "too_many_requests" -> "istek sınırı"
+                else -> "sağlayıcı hatası"
+            }
+            val code = frame.optInt("code").takeIf { it in 1000..4999 }
+            throw VoiceFailure("ElevenLabs WebSocket: $reason${code?.let { " (WS $it)" }.orEmpty()}.")
+        }
+        if (frame.has("audio") && !frame.isNull("audio")) {
+            val encoded = frame.opt("audio") as? String ?: throw VoiceFailure("ElevenLabs ses parçası geçersiz.")
+            val chunk = try {
+                Base64.getDecoder().decode(encoded)
+            } catch (_: IllegalArgumentException) {
+                throw VoiceFailure("ElevenLabs ses parçasının Base64 kodu geçersiz.")
+            }
+            if (chunk.size > VoiceArchive.MAX_BYTES - pcm.size()) throw VoiceFailure("ElevenLabs ses uzunluğu arşiv sınırını aşıyor.")
+            pcm.write(chunk)
+        }
+        if (frame.opt("is_final") != true) return null
+        if (pcm.size() < 2 || pcm.size() % 2 != 0) throw VoiceFailure("ElevenLabs tamamlanma mesajı geldi fakat PCM ses boş veya eksik.")
+        return pcm.toByteArray()
+    }
+
+    companion object {
+        private const val MAX_MESSAGE = 1_400_000
     }
 }

@@ -56,8 +56,8 @@ android {
         minSdk 26
         targetSdk 36
         // JARVIS keeps its own package and version sequence.
-        versionCode((findProperty('couchsubs.versionCode') ?: '1').toString().toInteger())
-        versionName((findProperty('couchsubs.versionName') ?: '2.0.0-alpha.1').toString())
+        versionCode((findProperty('couchsubs.versionCode') ?: '2').toString().toInteger())
+        versionName((findProperty('couchsubs.versionName') ?: '2.0.0-alpha.2').toString())
         ndk { abiFilters(*abis) }
         buildConfigField 'String', 'PACKS_URL', "\"${secret('packs.url', 'https://couchsubs-packs.enmera.workers.dev')}\""
         // Yedek adres: workers.dev'e ulaşamayan ağlar için (DNS/reklam engelleyici/operatör, #583). Aynı Worker.
@@ -386,6 +386,7 @@ dependencies {
     implementation 'io.github.webrtc-sdk:android:144.7559.15'
 
     testImplementation 'junit:junit:4.13.2'
+    testImplementation 'com.squareup.okhttp3:mockwebserver:4.12.0'
     // android.jar'daki org.json yalnız iskelettir; JVM testleri gerçeğini kullanır.
     testImplementation 'org.json:json:20240303'
     // Yalnız testlerde: paket imzasını bağımsız bir XML imza doğrulayıcısıyla denetlemek için (Apache-2.0).

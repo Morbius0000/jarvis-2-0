@@ -10,6 +10,8 @@ import android.util.Log
 import com.couchsubs.mobile.Services
 import com.couchsubs.mobile.core.ProfessionalVoice
 import com.couchsubs.mobile.core.VoiceArchive
+import com.couchsubs.mobile.core.VoiceFailure
+import com.couchsubs.mobile.core.VoiceRequest
 import com.couchsubs.mobile.core.DubbingOutput
 import com.couchsubs.mobile.core.DubbingVoice
 import com.couchsubs.mobile.core.SpokenLine
@@ -40,11 +42,12 @@ class PhoneDubber(context: Context) {
     private var player: MediaPlayer? = null
     val voiceArchive = VoiceArchive(File(appContext.filesDir, "JarvisVoice/v1"))
     private val voiceBudget = appContext.getSharedPreferences("jarvis-voice-budget", Context.MODE_PRIVATE)
+    private val elevenLabs = ElevenLabsVoice({ Services.settings.secrets.get("elevenlabs") }) { first, complete ->
+        Log.d(TAG, "professional first_audio_ms=$first generation_ms=$complete")
+    }
     val professional = ProfessionalVoice(
         voiceArchive,
-        ElevenLabsVoice({ Services.settings.secrets.get("elevenlabs") }) { first, complete ->
-            Log.d(TAG, "professional first_audio_ms=$first generation_ms=$complete")
-        },
+        elevenLabs,
         { voiceBudget.getBoolean("pending", false) },
         { value -> voiceBudget.edit().putBoolean("pending", value).commit() },
     )
@@ -94,7 +97,14 @@ class PhoneDubber(context: Context) {
             for (line in lines.takeLast(BACKLOG)) {
                 voiceWorker.execute {
                     if (generation.get() != number) return@execute
-                    val request = Services.settings.professionalRequest(line) ?: return@execute
+                    val request = Services.settings.professionalRequest(line) ?: run {
+                        professional.report("Karakter için ses ataması veya varsayılan Voice ID eksik.")
+                        return@execute
+                    }
+                    if (output == DubbingOutput.TV && server == null) {
+                        professional.report("TV ses bağlantısı hazır değil. Telefonda çalmayı seçin.")
+                        return@execute
+                    }
                     val started = android.os.SystemClock.elapsedRealtime()
                     val wav = professional.audio(request) { generation.get() == number } ?: return@execute
                     val readyAt = android.os.SystemClock.elapsedRealtime()
@@ -119,6 +129,23 @@ class PhoneDubber(context: Context) {
             }
             run(number, queue, output)
         }
+    }
+
+    fun checkProfessionalConnection(request: VoiceRequest?): String = try {
+        elevenLabs.checkConnection(request)
+    } catch (error: VoiceFailure) {
+        error.userMessage
+    } catch (_: Exception) {
+        "ElevenLabs bağlantı denetimi tamamlanamadı."
+    }
+
+    /** Called after the settings dialog authorizes one example on the phone. */
+    fun previewProfessional(request: VoiceRequest, limit: Int): Boolean {
+        val number = generation.get()
+        val wav = professional.preview(request, limit) { generation.get() == number } ?: return false
+        if (generation.get() != number) return false
+        voicePlayer.execute { playProfessional(number, wav, DubbingOutput.PHONE) }
+        return true
     }
 
     /** Ayarlardaki "Dinle": deneme cümlesi her zaman bu telefondan çalar. */
@@ -155,7 +182,10 @@ class PhoneDubber(context: Context) {
             sleepUnlessStopped(number, duration + 250L)
             return
         }
-        val file = runCatching { File.createTempFile("jarvis-voice-", ".wav", appContext.cacheDir) }.getOrNull() ?: return
+        val file = runCatching { File.createTempFile("jarvis-voice-", ".wav", appContext.cacheDir) }.getOrNull() ?: run {
+            professional.report("Telefon ses için geçici dosya oluşturamadı.")
+            return
+        }
         try {
             file.writeBytes(wav)
             synchronized(playerLock) {
@@ -172,7 +202,7 @@ class PhoneDubber(context: Context) {
             }
             sleepUnlessStopped(number, duration + 100L)
         } catch (_: Exception) {
-            // A local playback error must not resubmit the generation request.
+            professional.report("WAV arşive kaydedildi fakat telefon sesi oynatamadı.")
         } finally {
             synchronized(playerLock) {
                 if (generation.get() == number) {

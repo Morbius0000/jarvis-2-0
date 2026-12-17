@@ -3,7 +3,9 @@ package com.couchsubs.mobile.ui
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -13,6 +15,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import com.couchsubs.mobile.Services
+import com.couchsubs.mobile.core.VoiceRequest
 import com.couchsubs.mobile.service.ElevenLabsVoice
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -38,6 +41,9 @@ internal fun ProfessionalDubbingSettings() {
     var speaker by remember { mutableStateOf("") }
     var credits by remember { mutableStateOf("200") }
     var status by remember { mutableStateOf("") }
+    var testing by remember { mutableStateOf(false) }
+    var confirmPreview by remember { mutableStateOf<Pair<VoiceRequest, Int>?>(null) }
+    val example = "Merhaba. Bu, JARVIS Türkçe ses denemesidir."
     fun stop() {
         dubber.professional.stop()
         dubber.stop()
@@ -102,6 +108,13 @@ internal fun ProfessionalDubbingSettings() {
     SecondaryButton("Ses kimliğini kaydet", enabled = ElevenLabsVoice.voiceId.matches(voiceId.trim())) {
         stop()
         settings.professionalProfiles = JSONObject(settings.professionalProfiles).put(profiles[profile], voiceId.trim()).toString()
+        val assignments = JSONObject(settings.professionalAssignments)
+        if (assignments.optString("").isBlank()) {
+            settings.professionalAssignments = assignments.put("", profiles[profile]).toString()
+            status = "Voice ID, varsayılan ses olarak kaydedildi."
+        } else {
+            status = "Voice ID kaydedildi."
+        }
     }
     Field(speaker, { speaker = it }, "Karakter adı (varsayılan ses için boş bırak)")
     SecondaryButton("Seçili sesi ata") {
@@ -116,11 +129,52 @@ internal fun ProfessionalDubbingSettings() {
         if (!dubber.professional.enable(credits.toIntOrNull() ?: 0)) status = "Oturum başlatılamadı."
         state = dubber.professional.state()
     }
+    val sample = voiceId.trim().takeIf(ElevenLabsVoice.voiceId::matches)?.let { VoiceRequest(example, it, model) }
+    SecondaryButton("Bağlantıyı sına (ücretsiz)", enabled = stored && !testing) {
+        val selected = voiceId.trim().takeIf { it.isNotEmpty() }?.let { VoiceRequest(example, it, model) }
+        testing = true
+        scope.launch {
+            try {
+                status = withContext(Dispatchers.IO) { dubber.checkProfessionalConnection(selected) }
+            } finally {
+                testing = false
+            }
+        }
+    }
+    val previewLimit = credits.toIntOrNull() ?: 0
+    SecondaryButton("Telefonda tek replik dene", enabled = stored && !testing && !state.enabled &&
+        !state.uncertain && sample != null && previewLimit in 1..100_000) {
+        sample?.let { confirmPreview = it to previewLimit }
+    }
+    confirmPreview?.let { (request, limit) ->
+        AlertDialog(
+            onDismissRequest = { confirmPreview = null },
+            title = { Text("Ücretli ses denemesini onayla") },
+            text = { Text("Telefonda şu Türkçe replik çalınır: “${request.text}” Arşivde bulunamazsa en fazla $limit krediye izin verilir.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmPreview = null
+                    testing = true
+                    scope.launch {
+                        try {
+                            val queued = withContext(Dispatchers.IO) { dubber.previewProfessional(request, limit) }
+                            status = if (queued) "Deneme sesi telefon oynatma kuyruğunda." else "Deneme sesi hazırlanamadı."
+                            state = dubber.professional.state()
+                        } finally {
+                            testing = false
+                        }
+                    }
+                }) { Text("Onayla ve dene") }
+            },
+            dismissButton = { TextButton(onClick = { confirmPreview = null }) { Text("Vazgeç") } },
+        )
+    }
     GhostButton("Ücretli seslendirmeyi durdur") { stop() }
     Text("Ayrılan tahmini kredi ${state.reserved} · Kalan ${state.remaining}")
     if (state.uncertain) Text("Belirsiz sağlayıcı isteği var. Yeni ücretli istekler durduruldu.")
     GhostButton("WAV arşivini dışa aktar") { export.launch("jarvis-wav.zip") }
     GhostButton("WAV arşivini içe aktar") { import.launch(arrayOf("application/zip", "application/octet-stream")) }
+    state.issue?.let { Text(it) }
     if (status.isNotEmpty()) Text(status)
 }
 

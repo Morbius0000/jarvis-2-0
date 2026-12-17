@@ -138,9 +138,13 @@ internal fun InputStream.readUpTo(limit: Int): ByteArray {
 
 data class VoiceQuote(val credits: Int, val accountRemaining: Long)
 
+class VoiceFailure(val userMessage: String, val beforeText: Boolean = false) : Exception(userMessage)
+
 interface ProfessionalVoiceProvider {
     fun quote(request: VoiceRequest): VoiceQuote?
     fun synthesize(request: VoiceRequest): ByteArray?
+    fun synthesize(request: VoiceRequest, stillNeeded: () -> Boolean): ByteArray? =
+        if (stillNeeded()) synthesize(request) else throw VoiceFailure("Ses isteği durduruldu.", beforeText = true)
 }
 
 /** A durable pending marker blocks new paid requests after an ambiguous result or process restart. */
@@ -150,7 +154,7 @@ class ProfessionalVoice(
     private val pending: () -> Boolean,
     private val writePending: (Boolean) -> Boolean,
 ) {
-    data class State(val enabled: Boolean, val limit: Int, val reserved: Int, val uncertain: Boolean) {
+    data class State(val enabled: Boolean, val limit: Int, val reserved: Int, val uncertain: Boolean, val issue: String?) {
         val remaining get() = if (uncertain) 0 else limit - reserved
     }
 
@@ -160,12 +164,16 @@ class ProfessionalVoice(
     private var reserved = 0
     private var generation = 0
     private var busy = false
+    private var issue: String? = null
+
+    fun report(message: String?) = synchronized(lock) { issue = message }
 
     fun enable(creditLimit: Int): Boolean = synchronized(lock) {
         if (creditLimit !in 1..100_000 || busy || enabled || pending()) return false
         limit = creditLimit
         reserved = 0
         enabled = true
+        issue = null
         generation++
         true
     }
@@ -175,32 +183,77 @@ class ProfessionalVoice(
         generation++
     }
 
-    fun state(): State = synchronized(lock) { State(enabled, limit, reserved, pending() && !busy) }
+    fun state(): State = synchronized(lock) { State(enabled, limit, reserved, pending() && !busy, issue) }
 
-    fun audio(request: VoiceRequest, stillNeeded: () -> Boolean = { true }): ByteArray? {
-        archive.read(request)?.let { return it }
+    fun audio(request: VoiceRequest, stillNeeded: () -> Boolean = { true }): ByteArray? =
+        render(request, previewLimit = null, stillNeeded)
+
+    /** A preview authorizes this one request and cannot open a live session. */
+    fun preview(request: VoiceRequest, creditLimit: Int, stillNeeded: () -> Boolean): ByteArray? =
+        render(request, creditLimit, stillNeeded)
+
+    private fun render(request: VoiceRequest, previewLimit: Int?, stillNeeded: () -> Boolean): ByteArray? {
+        archive.read(request)?.let { report(null); return it }
         val ticket = synchronized(lock) {
-            if (!enabled || reserved >= limit || busy || pending() || !stillNeeded()) return null
+            if (!stillNeeded() || busy) return null
+            issue = when {
+                pending() -> issue ?: "Önceki ses isteğinin harcama durumu belirsiz."
+                previewLimit != null && enabled -> "Önce canlı seslendirme oturumunu durdurun."
+                previewLimit != null && previewLimit !in 1..100_000 -> "Deneme için geçerli bir kredi üst sınırı girin."
+                previewLimit == null && !enabled -> "Canlı seslendirme kapalı. Arşivde bu replik bulunamadı."
+                previewLimit == null && reserved >= limit -> "Oturum kredi sınırı doldu."
+                else -> null
+            }
+            if (issue != null) return null
             busy = true
             generation
         }
+
+        fun authorized() = synchronized(lock) {
+            ticket == generation && (previewLimit != null || enabled) && stillNeeded()
+        }
+
         try {
             archive.read(request)?.let { return it }
-            val quote = runCatching { provider.quote(request) }.getOrNull() ?: return null
-            val allowed = synchronized(lock) {
-                if (ticket != generation || !enabled || !stillNeeded() || quote.credits <= 0 ||
-                    quote.credits > limit - reserved || quote.credits > quote.accountRemaining) false
-                else if (!writePending(true)) false
-                else {
-                    reserved += quote.credits
-                    true
+            val quote = provider.quote(request) ?: throw VoiceFailure("ElevenLabs kredi tahmini oluşturulamadı.")
+            synchronized(lock) {
+                if (!authorized()) return null
+                val available = previewLimit ?: (limit - reserved)
+                if (quote.credits <= 0) throw VoiceFailure("ElevenLabs kredi tahmini geçersiz.")
+                if (quote.credits > quote.accountRemaining) {
+                    throw VoiceFailure("ElevenLabs hesap kredisi yetersiz: ${quote.accountRemaining} kaldı, ${quote.credits} gerekiyor.")
                 }
+                if (quote.credits > available) {
+                    throw VoiceFailure("Oturum kredi sınırı yetersiz: $available kaldı, ${quote.credits} gerekiyor.")
+                }
+                if (!writePending(true)) throw VoiceFailure("Kredi rezervasyonu kaydedilemedi.")
+                if (previewLimit != null) {
+                    limit = previewLimit
+                    reserved = 0
+                }
+                reserved += quote.credits
             }
-            if (!allowed) return null
-            val wav = runCatching { provider.synthesize(request) }.getOrNull()?.let(VoiceArchive::fromPcm) ?: return null
-            if (!archive.save(request, wav)) return null
-            synchronized(lock) { writePending(false) }
+
+            val pcm = try {
+                provider.synthesize(request, ::authorized)
+            } catch (error: VoiceFailure) {
+                if (error.beforeText) synchronized(lock) {
+                    if (writePending(false)) reserved -= quote.credits
+                }
+                throw error
+            }
+            val wav = pcm?.let(VoiceArchive::fromPcm) ?: throw VoiceFailure("ElevenLabs tamamlanmış PCM ses döndürmedi.")
+            if (!archive.save(request, wav)) throw VoiceFailure("ElevenLabs sesi geldi fakat WAV arşivine kaydedilemedi.")
+            synchronized(lock) {
+                if (!writePending(false)) issue = "Ses kaydedildi fakat kredi rezervasyonu kapatılamadı."
+            }
             return wav
+        } catch (error: VoiceFailure) {
+            report(error.userMessage)
+            return null
+        } catch (_: Exception) {
+            report("ElevenLabs isteği beklenmedik bir hatayla durdu.")
+            return null
         } finally {
             synchronized(lock) {
                 busy = false

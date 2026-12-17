@@ -26,7 +26,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
-          gradle testDebugUnitTest --tests 'com.couchsubs.mobile.core.JarvisDubbingTest' -Pcouchsubs.skipNative=true -Pcouchsubs.requireTvPackages=true --no-daemon
+          gradle testDebugUnitTest --tests 'com.couchsubs.mobile.core.JarvisDubbingTest' --tests 'com.couchsubs.mobile.service.ElevenLabsVoiceTest' -Pcouchsubs.skipNative=true -Pcouchsubs.requireTvPackages=true --no-daemon
           gradle testDebugUnitTest -Pcouchsubs.skipNative=true -Pcouchsubs.requireTvPackages=true --no-daemon
       - uses: actions/upload-artifact@v4
         if: always()
@@ -85,7 +85,7 @@ jobs:
         run: |
           gradle assembleRelease -Pjarvis.allowNoBundledPacks=true -Pcouchsubs.abis=arm64-v8a -Pcouchsubs.patchChiaki=true -Pcouchsubs.requireTvPackages=true --no-daemon
           mkdir -p ../dist
-          apk=../dist/JARVIS-2.0.0-alpha.1-arm64.apk
+          apk=../dist/JARVIS-2.0.0-alpha.2-arm64.apk
           cp app/build/outputs/apk/release/*.apk "$apk"
           unzip -Z1 "$apk" | grep -Fx 'lib/arm64-v8a/libcouchsubs-jni.so'
           apksigner=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
