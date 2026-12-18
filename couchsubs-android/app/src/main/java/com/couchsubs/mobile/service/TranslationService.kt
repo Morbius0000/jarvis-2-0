@@ -869,7 +869,7 @@ class TranslationService : Service() {
             FrameSourceFactory { context, frame, _ ->
                 YoutubeFrameSource(context, android.app.Activity.RESULT_OK, consent, checkNotNull(player),
                     onFrame = frame,
-                    onPreview = { FramePreview.offer(it, System.currentTimeMillis()) },
+                    onPreview = { if (!destroyed) FramePreview.offer(it, System.currentTimeMillis()) },
                     onInterrupted = ::flushYoutube,
                     onTitle = { youtubeTitle = it },
                     onReady = { ready ->

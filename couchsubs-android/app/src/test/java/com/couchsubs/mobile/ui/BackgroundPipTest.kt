@@ -27,8 +27,16 @@ class BackgroundPipTest {
     fun bothActivitiesSupportPictureInPicture() {
         val manifest = file("app/src/main/AndroidManifest.xml", "src/main/AndroidManifest.xml").readText()
         assertEquals(2, Regex("android:supportsPictureInPicture=\"true\"").findAll(manifest).count())
-        // Çeviri hizmeti ağdaki konsol ve TV ile konuşur: Android 14+ türü connectedDevice (Play beyanı bununla yapıldı).
-        assertTrue(manifest.contains("android:foregroundServiceType=\"connectedDevice\""))
+        val document = javax.xml.parsers.DocumentBuilderFactory.newInstance().apply {
+            isNamespaceAware = true
+        }.newDocumentBuilder().parse(org.xml.sax.InputSource(manifest.reader()))
+        val android = "http://schemas.android.com/apk/res/android"
+        val services = document.getElementsByTagName("service")
+        val translation = (0 until services.length).map { services.item(it) as org.w3c.dom.Element }
+            .single { it.getAttributeNS(android, "name") == ".service.TranslationService" }
+        val types = translation.getAttributeNS(android, "foregroundServiceType").split('|').toSet()
+        assertTrue("PS5 and TV still require connectedDevice", "connectedDevice" in types)
+        assertTrue("YouTube screen capture requires mediaProjection", "mediaProjection" in types)
     }
 
     @Test

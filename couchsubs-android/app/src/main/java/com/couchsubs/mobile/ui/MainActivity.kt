@@ -231,7 +231,7 @@ class MainActivity : ComponentActivity() {
                     }
                     composable(Routes.YOUTUBE) {
                         YoutubeScreen(status, onBack = { pop(navigation) },
-                            onVoiceSettings = { navigation.navigate(Routes.settings(SettingsPageId.TRANSLATION)) })
+                            onVoiceSettings = { navigation.navigate(Routes.settings(SettingsPageId.DUBBING)) })
                     }
                     composable(Routes.PACKS) {
                         AppPage(null) {
