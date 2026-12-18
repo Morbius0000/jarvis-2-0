@@ -25,7 +25,7 @@ class YoutubeCapturePolicyTest {
         }
     }
 
-    @Test fun stopsForPausePermissionLossAndForwardOrBackwardPositionDiscontinuity() {
+    @Test fun stopsForPauseAndForwardOrBackwardPositionDiscontinuity() {
         val gate = YoutubePlaybackGate()
         fun playback(position: Long, at: Long, playing: Boolean = true, video: String = "video") =
             YoutubePlaybackGate.Playback(video, position, at, 1f, playing)
@@ -38,8 +38,91 @@ class YoutubeCapturePolicyTest {
         assertTrue(gate.update(playback(25_600, 2300), 2300).deliver)
         assertEquals(YoutubePlaybackGate.Decision(false, true), gate.update(playback(4_000, 2450), 2450))
         assertTrue(gate.update(playback(4_600, 3050), 3050).deliver)
-        assertEquals(YoutubePlaybackGate.Decision(false, true), gate.update(null, 3200))
+        assertEquals(YoutubePlaybackGate.Decision(true, false), gate.update(null, 3200))
+        // The projection callback owns revocation. Reset before any subsequent sharing session.
+        gate.reset()
         assertEquals(YoutubePlaybackGate.Decision(false, false), gate.update(null, 3300))
+        assertTrue(gate.update(null, 3900).deliver)
+    }
+
+    @Test fun missingSessionAndLivePlaybackWithoutPositionBothReachCapture() {
+        val withoutSession = YoutubePlaybackGate()
+        assertFalse(withoutSession.update(null, 0).deliver)
+        assertTrue(withoutSession.update(null, 550).deliver)
+
+        val live = YoutubePlaybackGate()
+        fun state(time: Long, playing: Boolean) = YoutubePlaybackGate.Playback("live", -1, time, 1f, playing)
+        assertFalse(live.update(state(0, true), 0).deliver)
+        assertTrue(live.update(state(550, true), 550).deliver)
+        assertEquals(YoutubePlaybackGate.Decision(false, true), live.update(state(700, false), 700))
+        assertFalse(live.update(null, 1300).deliver)
+        live.reset() // Returning from JARVIS releases the visibility hold.
+        assertFalse(live.update(null, 1400).deliver)
+        assertTrue(live.update(state(1950, true), 1950).deliver)
+    }
+
+    @Test fun paddedRgbaRowsAndRotationSurviveConversionBeforeOcr() {
+        for ((width, height) in listOf(32 to 24, 24 to 32)) {
+            val rowStride = width * 4 + 16
+            val rgba = java.nio.ByteBuffer.allocate(rowStride * height + 8)
+            rgba.position(8)
+            for (y in 0 until height) for (x in 0 until width) {
+                val at = 8 + y * rowStride + x * 4
+                val gray = (x + y * 2).toByte()
+                rgba.put(at, gray)
+                rgba.put(at + 1, gray)
+                rgba.put(at + 2, gray)
+                rgba.put(at + 3, -1)
+            }
+            val y = ByteArray(width * height)
+            assertTrue(YoutubeLuma.copy(rgba, width, height, rowStride, 4, y))
+            assertEquals(8, rgba.position())
+            assertEquals((width - 1 + (height - 1) * 2).toByte(), y.last())
+            val signature = SubtitleFrameIdentity.of(y, width, height)
+            assertNotNull(signature)
+            rgba.limit(rgba.limit() - 32)
+            assertFalse(YoutubeLuma.copy(rgba, width, height, rowStride, 4, y))
+        }
+    }
+
+    @Test fun captureFallbackFeedsEnglishAndTurkishToTheSameSpeechPipeline() {
+        for (native in listOf(false, true)) {
+            val playback = YoutubePlaybackGate()
+            val subtitles = YoutubeSubtitleGate()
+            val executor = Executors.newSingleThreadExecutor()
+            var calls = 0
+            val spoken = mutableListOf<SpokenLine>()
+            val pipeline = SubtitlePipeline(TextTranslator { source ->
+                assertEquals("We need to go now.", source)
+                calls++
+                "Gitmemiz gerek."
+            }, object : SubtitleSender {
+                override fun sendSubtitle(text: String, durationMs: Int, box: TextBox?, replaces: Boolean) {}
+                override fun clear() {}
+            }, executor = executor).apply {
+                nativeTurkish = { native }
+                liveSpeechEnabled = { true }
+                onLiveSpeech = { lines, _ -> spoken.addAll(lines) }
+            }
+            try {
+                val source = if (native) "Gitmemiz gerek." else "We need to go now."
+                val rgba = java.nio.ByteBuffer.allocate(64 * 32 * 4)
+                val y = ByteArray(64 * 32)
+                assertTrue(YoutubeLuma.copy(rgba, 64, 32, 64 * 4, 4, y))
+                for (now in 0L..900L step 150) {
+                    val state = if (native) YoutubePlaybackGate.Playback("live", -1, now, 1f, true) else null
+                    if (playback.update(state, now).deliver) {
+                        // Supply deterministic OCR output after the capture and conversion boundary.
+                        pipeline.process(subtitles.filter(caption(source), area), area)
+                    }
+                    executor.submit {}.get(5, TimeUnit.SECONDS)
+                }
+                assertEquals(if (native) 0 else 1, calls)
+                assertEquals(listOf("Gitmemiz gerek."), spoken.map { it.turkish })
+            } finally {
+                executor.shutdownNow()
+            }
+        }
     }
 
     @Test fun ignoresStaleUnchangedPlaybackAnchorsAndWaitsForNewPlayerIdentity() {

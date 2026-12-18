@@ -22,6 +22,7 @@ import android.service.notification.NotificationListenerService
 import android.view.WindowManager
 import com.couchsubs.mobile.core.YoutubeCaptureSize
 import com.couchsubs.mobile.core.YoutubePlaybackGate
+import com.couchsubs.mobile.core.YoutubeLuma
 import java.nio.ByteBuffer
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
@@ -43,11 +44,17 @@ internal class YoutubeFrameSource(
     private val onFrame: (VideoFrame) -> Unit,
     private val onPreview: (VideoFrame) -> Unit,
     private val onInterrupted: () -> Unit,
-    private val onReady: (Boolean) -> Unit,
+    private val onStatus: (Status) -> Unit,
     private val onTitle: (String?) -> Unit,
-    private val onEnded: () -> Unit,
+    private val onEnded: (Failure) -> Unit,
     private val sampleInterval: () -> Long,
 ) : FrameSource {
+    enum class Status(val admitsOcr: Boolean = false) {
+        WAITING, NO_IMAGES, INVALID_IMAGE, HIDDEN, JARVIS_VISIBLE, PAUSED,
+        READING(true), READING_WITHOUT_PLAYBACK(true), BLACK_IMAGE(true),
+    }
+    enum class Failure { REVOKED, PROJECTION, DISPLAY, RESIZE, DELIVERY }
+
     private val thread = HandlerThread("JARVIS screen capture").apply { start() }
     private val handler = Handler(thread.looper)
     private val closed = AtomicBoolean()
@@ -59,24 +66,34 @@ internal class YoutubeFrameSource(
     private var gray: ByteBuffer? = null
     private var visible = true
     private var lastSample = 0L
+    private var lastPreview = 0L
+    private var lastImage = 0L
+    private var visibleSince = 0L
+    private var invalidImage = false
+    private var darkSince: Long? = null
+    private var status: Status? = null
+    private var playbackKnown = false
     private var lastPlaybackPoll = -250L
     private var deliver = false
     @Volatile private var userPaused = false
+    @Volatile private var jarvisVisible = true
     override val framesReceived: Long get() = count.get()
 
     private val callback = object : MediaProjection.Callback() {
-        override fun onStop() = endFromSystem()
+        override fun onStop() = endFromSystem(Failure.REVOKED)
         override fun onCapturedContentResize(width: Int, height: Int) {
             if (closed.get() || width <= 0 || height <= 0) return
             val (w, h) = YoutubeCaptureSize.fit(width, height)
             if (reader?.let { it.width == w && it.height == h } == true) return
             interrupt()
-            runCatching { resize(w, h) }.onFailure { endFromSystem() }
+            runCatching { resize(w, h) }.onFailure { fail(Failure.RESIZE, it) }
         }
 
         override fun onCapturedContentVisibilityChanged(isVisible: Boolean) {
             visible = isVisible
             if (!isVisible) interrupt()
+            else visibleSince = SystemClock.elapsedRealtime()
+            pollPlayback(force = true)
         }
     }
 
@@ -93,28 +110,40 @@ internal class YoutubeFrameSource(
         handler.post {
             if (closed.get()) return@post
             if (Build.VERSION.SDK_INT < 34) {
-                endFromSystem()
+                endFromSystem(Failure.PROJECTION)
                 return@post
             }
+            var failure = Failure.PROJECTION
             runCatching {
                 val media = context.getSystemService(MediaProjectionManager::class.java)
                     .getMediaProjection(resultCode, consent) ?: error("MediaProjection consent unavailable")
                 projection = media
                 media.registerCallback(callback, handler)
+                failure = Failure.DISPLAY
                 val bounds = context.getSystemService(WindowManager::class.java).maximumWindowMetrics.bounds
                 val (w, h) = YoutubeCaptureSize.fit(bounds.width(), bounds.height())
                 val source = imageReader(w, h).also { reader = it }
                 display = media.createVirtualDisplay("JARVIS YouTube", w, h, density(),
                     DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, source.surface, null, handler)
                     ?: error("Virtual display unavailable")
+                visibleSince = SystemClock.elapsedRealtime()
                 handler.post(playbackMonitor)
-            }.onFailure { endFromSystem() }
+            }.onFailure { fail(failure, it) }
         }
     }
 
     fun setPaused(paused: Boolean) {
         userPaused = paused
         handler.post { if (!closed.get()) pollPlayback(force = true) }
+    }
+
+    fun setJarvisVisible(isVisible: Boolean) {
+        jarvisVisible = isVisible
+        handler.post {
+            if (closed.get()) return@post
+            if (!isVisible) visibleSince = SystemClock.elapsedRealtime()
+            pollPlayback(force = true)
+        }
     }
 
     private fun density() = context.resources.displayMetrics.densityDpi
@@ -134,6 +163,10 @@ internal class YoutubeFrameSource(
             active.surface = next.surface
             reader = next
             gray = null
+            invalidImage = false
+            darkSince = null
+            lastImage = 0
+            visibleSince = SystemClock.elapsedRealtime()
         } catch (error: RuntimeException) {
             next.close()
             throw error
@@ -141,57 +174,108 @@ internal class YoutubeFrameSource(
         old?.close()
     }
 
+    private fun report(next: Status) {
+        if (status == next) return
+        status = next
+        android.util.Log.i(TAG, "Capture status: $next, acquired=$framesReceived")
+        onStatus(next)
+    }
+
     private fun pollPlayback(force: Boolean = false) {
+        if (display == null) return
         val now = SystemClock.elapsedRealtime()
         if (!force && now - lastPlaybackPoll < 250L) return
         lastPlaybackPoll = now
-        val state = if (!visible || userPaused) null else runCatching {
+        if (!visible || jarvisVisible || userPaused) {
+            if (deliver) interrupt()
+            else playback.reset()
+            report(when {
+                userPaused -> Status.PAUSED
+                jarvisVisible -> Status.JARVIS_VISIBLE
+                else -> Status.HIDDEN
+            })
+            return
+        }
+        val state = runCatching {
             val sessions = context.getSystemService(MediaSessionManager::class.java)
                 .getActiveSessions(ComponentName(context, YoutubePlaybackAccess::class.java))
             val player = sessions.singleOrNull { it.packageName == playerPackage } ?: return@runCatching null
             val state = player.playbackState ?: return@runCatching null
             val metadata = player.metadata
-            if (metadata?.getLong("android.media.metadata.ADVERTISEMENT") == 1L) return@runCatching null
             val title = metadata?.description?.title?.toString()
             onTitle(title)
             val mediaId = metadata?.description?.mediaId ?: title
+            val advert = metadata?.getLong("android.media.metadata.ADVERTISEMENT") == 1L
+            if (!advert && state.state == PlaybackState.STATE_NONE) return@runCatching null
             YoutubePlaybackGate.Playback(player.sessionToken to mediaId, state.position,
-                state.lastPositionUpdateTime, state.playbackSpeed, state.state == PlaybackState.STATE_PLAYING)
+                state.lastPositionUpdateTime, state.playbackSpeed,
+                !advert && state.state == PlaybackState.STATE_PLAYING)
         }.getOrNull()
+        playbackKnown = state != null
         val next = playback.update(state, now)
         if (next.flush) onInterrupted()
-        if (deliver != next.deliver) {
-            deliver = next.deliver
-            onReady(deliver)
-        }
+        deliver = next.deliver
+        report(when {
+            invalidImage -> Status.INVALID_IMAGE
+            (deliver || lastImage == 0L) && now - maxOf(visibleSince, lastImage) >= IMAGE_TIMEOUT_MS -> Status.NO_IMAGES
+            lastImage == 0L -> Status.WAITING
+            !deliver -> Status.PAUSED
+            darkSince?.let { now - it >= 2000 } == true -> Status.BLACK_IMAGE
+            playbackKnown -> Status.READING
+            else -> Status.READING_WITHOUT_PLAYBACK
+        })
     }
 
     private fun interrupt() {
-        val old = deliver
         deliver = false
-        playback.update(null, SystemClock.elapsedRealtime())
+        playback.reset()
         onInterrupted()
-        if (old) onReady(false)
     }
 
     private fun onImage(source: ImageReader) {
         if (closed.get() || source !== reader) return
-        val image = runCatching { source.acquireLatestImage() }.getOrNull() ?: return
+        val image = try {
+            source.acquireLatestImage()
+        } catch (error: RuntimeException) {
+            invalidImage = true
+            pollPlayback(force = true)
+            return
+        } ?: return
         image.use {
-            if (!visible) return
-            val now = SystemClock.elapsedRealtime()
-            if (now - lastSample < sampleInterval()) return
-            lastSample = now
-            pollPlayback()
-            if (!deliver || userPaused || closed.get()) return
-            val frame = luminance(it) ?: return
             count.incrementAndGet()
+            val now = SystemClock.elapsedRealtime()
+            lastImage = now
+            if (!visible || jarvisVisible) return
+            pollPlayback()
+            val interval = sampleInterval()
+            val sample = deliver && !userPaused && now - lastSample >= interval
+            val preview = now - lastPreview >= maxOf(250L, interval)
+            if (!sample && !preview) return
+
+            val frame = luminance(it)
+            if (frame == null) {
+                invalidImage = true
+                pollPlayback(force = true)
+                return
+            }
+            if (invalidImage) {
+                invalidImage = false
+                pollPlayback(force = true)
+            }
             try {
-                onPreview(frame)
-                if (deliver && !userPaused && !closed.get()) onFrame(frame)
+                if (preview && !jarvisVisible && !closed.get()) {
+                    lastPreview = now
+                    val luma = frame.buffer.array()
+                    val black = luma.indices.step(maxOf(1, luma.size / 256)).all { (luma[it].toInt() and 255) <= 3 }
+                    darkSince = if (black) darkSince ?: now else null
+                    onPreview(frame)
+                }
+                if (sample && deliver && !userPaused && !jarvisVisible && !closed.get()) {
+                    lastSample = now
+                    onFrame(frame)
+                }
             } catch (error: RuntimeException) {
-                android.util.Log.w("YoutubeFrameSource", "Screen frame could not be delivered", error)
-                if (!closed.get()) endFromSystem()
+                fail(Failure.DELIVERY, error)
             }
         }
     }
@@ -200,30 +284,25 @@ internal class YoutubeFrameSource(
         val plane = image.planes.firstOrNull() ?: return null
         val w = image.width
         val h = image.height
-        val pixels = plane.buffer
-        val base = pixels.position()
-        if (plane.pixelStride < 4 || base + (h - 1L) * plane.rowStride + (w - 1L) * plane.pixelStride + 3 > pixels.limit()) return null
         val buffer = gray?.takeIf { it.capacity() == w * h } ?: ByteBuffer.allocate(w * h).also { gray = it }
-        val y = buffer.array()
-        val stride = plane.pixelStride
-        // Reuse the luma backing array until both callbacks return.
-        for (row in 0 until h) {
-            var at = base + row * plane.rowStride
-            for (column in 0 until w) {
-                val r = pixels.get(at).toInt() and 255
-                val g = pixels.get(at + 1).toInt() and 255
-                val b = pixels.get(at + 2).toInt() and 255
-                y[row * w + column] = ((77 * r + 150 * g + 29 * b) shr 8).toByte()
-                at += stride
-            }
-        }
+        if (!YoutubeLuma.copy(plane.buffer, w, h, plane.rowStride, plane.pixelStride, buffer.array())) return null
         return VideoFrame(buffer, w, h, w, source = "YouTube")
     }
 
-    private fun endFromSystem() {
+    private fun fail(stage: Failure, error: Throwable) {
+        android.util.Log.w(TAG, "Capture failed at $stage (${error.javaClass.simpleName})")
+        endFromSystem(stage)
+    }
+
+    private fun endFromSystem(stage: Failure) {
         if (!closed.compareAndSet(false, true)) return
         release()
-        onEnded()
+        onEnded(stage)
+    }
+
+    private companion object {
+        const val TAG = "YoutubeFrameSource"
+        const val IMAGE_TIMEOUT_MS = 6000L
     }
 
     override fun dispose() {

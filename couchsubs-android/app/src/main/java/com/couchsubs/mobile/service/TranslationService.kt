@@ -161,10 +161,13 @@ class TranslationService : Service() {
 
         /** Çalışan hizmet ("ekranı çevir" düğmesi buraya gelir). */
         @Volatile private var current: TranslationService? = null
+        @Volatile private var youtubeUiVisible = true
 
         /** Uygulamanın ekranı arka plana geçti (MainActivity.onStop): arka plan süresi ısı satırına yazılır (iPhone ile aynı). */
         fun appLeft() {
+            youtubeUiVisible = false
             val service = current ?: return
+            (service.session as? YoutubeFrameSource)?.setJarvisVisible(false)
             if (service.backgroundSince != 0L) return
             service.backgroundSince = System.currentTimeMillis()
             // Kalıcı günlüğe (breadcrumb): arka planda kopan bağlantılar (Wi-Fi güç tasarrufu, pil kısıtı) ayırt edilsin.
@@ -173,8 +176,9 @@ class TranslationService : Service() {
 
         /** Uygulamanın ekranı öne geldi (MainActivity.onStart): arka planda geçen süre ve şimdiki ısı günlüğe yazılır. */
         fun appReturned() {
+            youtubeUiVisible = true
             val service = current ?: return
-            if (service.youtube) service.setYoutubePaused(true)
+            (service.session as? YoutubeFrameSource)?.setJarvisVisible(true)
             if (service.backgroundSince == 0L) return
             if (service.startedAt > 0 && !service.destroyed)
                 Backend.breadcrumb("uygulama öne geldi; arka planda ${(System.currentTimeMillis() - service.backgroundSince) / 1000} sn kaldı")
@@ -529,6 +533,8 @@ class TranslationService : Service() {
     private val youtubeDispatch = Any()
     @Volatile private var youtubeEpoch = 0
     private var lastYoutubeReadEpoch = -1
+    private val youtubeOcrSubmitted = java.util.concurrent.atomic.AtomicLong()
+    private val youtubeOcrRead = java.util.concurrent.atomic.AtomicLong()
     private val youtubeSubtitles = YoutubeSubtitleGate()
 
     private fun flushYoutube(): Unit = synchronized(youtubeDispatch) {
@@ -869,19 +875,41 @@ class TranslationService : Service() {
             FrameSourceFactory { context, frame, _ ->
                 YoutubeFrameSource(context, android.app.Activity.RESULT_OK, consent, checkNotNull(player),
                     onFrame = frame,
-                    onPreview = { if (!destroyed) FramePreview.offer(it, System.currentTimeMillis()) },
+                    onPreview = { if (!destroyed) FramePreview.offer(it, System.currentTimeMillis(), retain = true) },
                     onInterrupted = ::flushYoutube,
                     onTitle = { youtubeTitle = it },
-                    onReady = { ready ->
+                    onStatus = { status ->
                         if (!destroyed) LiveState.update {
-                            it.withStreaming(ready).copy(phase = getString(if (ready)
-                                R.string.youtube_sharing else R.string.youtube_waiting))
+                            val phase = getString(when (status) {
+                                YoutubeFrameSource.Status.WAITING -> R.string.youtube_waiting
+                                YoutubeFrameSource.Status.NO_IMAGES -> R.string.youtube_no_images
+                                YoutubeFrameSource.Status.INVALID_IMAGE -> R.string.youtube_invalid_image
+                                YoutubeFrameSource.Status.HIDDEN -> R.string.youtube_hidden
+                                YoutubeFrameSource.Status.JARVIS_VISIBLE -> R.string.youtube_return_to_player
+                                YoutubeFrameSource.Status.PAUSED -> R.string.youtube_player_paused
+                                YoutubeFrameSource.Status.READING -> R.string.youtube_sharing
+                                YoutubeFrameSource.Status.READING_WITHOUT_PLAYBACK -> R.string.youtube_fallback
+                                YoutubeFrameSource.Status.BLACK_IMAGE -> R.string.youtube_black_image
+                            })
+                            it.withStreaming(status.admitsOcr).copy(phase = phase, youtubeCaptureIssue = when (status) {
+                                YoutubeFrameSource.Status.NO_IMAGES, YoutubeFrameSource.Status.INVALID_IMAGE,
+                                YoutubeFrameSource.Status.BLACK_IMAGE -> phase
+                                YoutubeFrameSource.Status.READING, YoutubeFrameSource.Status.READING_WITHOUT_PLAYBACK -> null
+                                else -> it.youtubeCaptureIssue
+                            })
                         }
                     },
-                    onEnded = {
+                    onEnded = { failure ->
                         flushYoutube()
                         if (!destroyed) {
-                            LiveState.update { it.copy(error = getString(R.string.youtube_ended)) }
+                            val message = when (failure) {
+                                YoutubeFrameSource.Failure.REVOKED -> R.string.youtube_ended
+                                YoutubeFrameSource.Failure.PROJECTION -> R.string.youtube_projection_failed
+                                YoutubeFrameSource.Failure.DISPLAY -> R.string.youtube_display_failed
+                                YoutubeFrameSource.Failure.RESIZE -> R.string.youtube_resize_failed
+                                YoutubeFrameSource.Failure.DELIVERY -> R.string.youtube_delivery_failed
+                            }
+                            LiveState.update { it.copy(error = getString(message)) }
                             stopSelf()
                         }
                     },
@@ -893,7 +921,7 @@ class TranslationService : Service() {
             startInForeground()
         } catch (error: SecurityException) {
             if (!youtube) throw error
-            LiveState.update { it.copy(error = getString(R.string.youtube_ended)) }
+            LiveState.update { it.copy(error = getString(R.string.youtube_projection_failed)) }
             stopSelf()
             return START_NOT_STICKY
         }
@@ -1026,7 +1054,7 @@ class TranslationService : Service() {
                 if (destroyed) releaseParts()
                 else {
                     Log.e(TAG, "setup", error)
-                    LiveState.update { it.copy(error = getString(R.string.error_native)) }
+                    LiveState.update { it.copy(error = getString(if (youtube) R.string.youtube_projection_failed else R.string.error_native)) }
                     stopSelf()
                 }
             }
@@ -1197,7 +1225,9 @@ class TranslationService : Service() {
             echoPaused = { detector.menu }
             // Yarım ya da bozuk okuma hemen çevrilmez; aynı satırın en iyi okuması çevrilir (Windows ve iPhone ile aynı).
             holdReadings = true
-            liveSpeechEnabled = { settings.dubbingEnabled && settings.professionalDubbing }
+            liveSpeechEnabled = {
+                settings.dubbingEnabled && settings.professionalDubbing && (!youtube || !youtubeUiVisible)
+            }
             onLiveSpeech = { lines, capturedAt ->
                 Services.dubber.apply {
                     liveStats.pair()
@@ -1249,7 +1279,7 @@ class TranslationService : Service() {
                 LiveState.shown(pair, pair.packId?.let { packTitles?.get(it) ?: it })
                 // Türkçe dublaj (iPhone ve masaüstüyle aynı): yeni altyazının cümleleri telefonun Türkçe sesiyle okunur. Aslıyla
                 // gösterilen ünlem ("Hey!", #1576) seslendirilmez (iPhone ve masaüstünde de konuşma gitmez).
-                if (settings.dubbingEnabled && !settings.professionalDubbing &&
+                if (settings.dubbingEnabled && !settings.professionalDubbing && (!youtube || !youtubeUiVisible) &&
                     !pair.displayOnly && pair.origin != SubtitlePipeline.ORIGINAL) {
                     val lines = if (pair.origin == SubtitlePipeline.NATIVE_TURKISH) {
                         com.couchsubs.mobile.core.SpokenLine.nativeTurkish(pair.source)
@@ -1358,7 +1388,7 @@ class TranslationService : Service() {
         val onFrame: (com.couchsubs.mobile.remoteplay.VideoFrame) -> Unit = onFrame@{ frame ->
             val now = System.currentTimeMillis()
             val captureEpoch = youtubeEpoch
-            if (youtube && youtubePaused) return@onFrame
+            if (youtube && (youtubePaused || youtubeUiVisible)) return@onFrame
             // Bellek sınırdaysa (MemoryGuard) önbellekler boşaltılır, telefon araması ve kare işleme birkaç saniye seyrekleşir
             // (iPhone ile aynı; #1488, #1490, #1492, #1494). Çeviri kesilmez.
             val memory = memoryGuard.frame(now) { memoryNow() }
@@ -1511,10 +1541,11 @@ class TranslationService : Service() {
                     try {
                         ocr.execute {
                             if (frameGeneration != sourceGeneration || area != region || destroyed ||
-                                (youtube && (youtubePaused || captureEpoch != youtubeEpoch))) {
+                                (youtube && (youtubePaused || youtubeUiVisible || captureEpoch != youtubeEpoch))) {
                                 reading.set(false)
                             } else read(pixels, area, sample?.capturedAt ?: capturedAt, phone, unconfirmed, cards, captureEpoch)
                         }
+                        if (youtube) youtubeOcrSubmitted.incrementAndGet()
                     } catch (_: java.util.concurrent.RejectedExecutionException) {
                         reading.set(false)
                     }
@@ -1662,14 +1693,20 @@ class TranslationService : Service() {
                 return
             }
             session = source
-            Backend.breadcrumb(if (xboxConsole != null) "çeviri: Xbox oturumu açılıyor" else "çeviri: PS5 oturumu açılıyor")
+            (source as? YoutubeFrameSource)?.setJarvisVisible(youtubeUiVisible)
+            Backend.breadcrumb(when {
+                youtube -> "çeviri: YouTube ekran paylaşımı açılıyor"
+                xboxConsole != null -> "çeviri: Xbox oturumu açılıyor"
+                else -> "çeviri: PS5 oturumu açılıyor"
+            })
             source.start()
         }
         if (!youtube) markReconnectStart()
         background.scheduleWithFixedDelay({
             // Kare sayacıyla "oyunun kendi altyazısını açın" ipucu da güncellenir (SubtitleOffTip; GitHub #503, #566).
             session?.let { source -> LiveState.update {
-                if (youtube) it.copy(framesReceived = source.framesReceived)
+                if (youtube) it.copy(framesReceived = source.framesReceived,
+                    youtubeOcrSubmitted = youtubeOcrSubmitted.get(), youtubeOcrRead = youtubeOcrRead.get())
                 else it.withFrames(source.framesReceived, System.currentTimeMillis())
             } }
         }, 2, 2, TimeUnit.SECONDS)
@@ -2148,7 +2185,10 @@ class TranslationService : Service() {
             reusedReads = if (reused) reusedReads + 1 else 0
             if (!reused) readStartedAt = started
             val ocrStarted = com.couchsubs.mobile.core.monotonicClock()
-            val result = if (reused) lastReading else activeReader.read(pixels)
+            val result = if (reused) lastReading else {
+                if (youtube) youtubeOcrRead.incrementAndGet()
+                activeReader.read(pixels)
+            }
             val ocrMs = if (reused) lastOcrMs else (com.couchsubs.mobile.core.monotonicClock() - ocrStarted).toInt()
             if (smartRequested) {
                 Services.dubber.liveStats.smartOcr(reused)
@@ -2187,7 +2227,7 @@ class TranslationService : Service() {
                 packageLook = com.couchsubs.mobile.core.PackageText.sampler(pixels.gray, pixels.color), unconfirmed = unconfirmed,
                 noticeCard = cards?.let { com.couchsubs.mobile.core.NoticeCard.sampler(it) })
             if (youtube) synchronized(youtubeDispatch) {
-                if (!destroyed && !youtubePaused && captureEpoch == youtubeEpoch) {
+                if (!destroyed && !youtubePaused && !youtubeUiVisible && captureEpoch == youtubeEpoch) {
                     if (youtubeSubtitles.isPlayerChrome(result, youtubeTitle)) flushYoutube()
                     else process(youtubeSubtitles.filter(dialogueReading, area.box))
                 }
@@ -2531,7 +2571,7 @@ class TranslationService : Service() {
         wifiLocks.forEach { lock -> runCatching { if (lock.isHeld) lock.release() } }
         wifiLocks = emptyList()
         tvReconnectTimer?.cancel(false)
-        LiveState.update { it.copy(running = false, youtube = false, youtubePaused = false, phase = "", streaming = false, framesSince = null, subtitleOffTip = false, tvOpenProblem = null, tvReconnecting = false, tvLostWhileAway = false, current = "", previous = "", regions = emptyList(), screen = emptyList(), screenState = LiveStatus.ScreenState.IDLE) }
+        LiveState.update { it.copy(running = false, youtube = false, youtubePaused = false, youtubeCaptureIssue = null, phase = "", streaming = false, framesSince = null, subtitleOffTip = false, tvOpenProblem = null, tvReconnecting = false, tvLostWhileAway = false, current = "", previous = "", regions = emptyList(), screen = emptyList(), screenState = LiveStatus.ScreenState.IDLE) }
         TvAwayAlert.reset(this)
         // Çeviri izi durdurma işi bittikten sonra silinir (önceden onDestroy'un başındaydı): durdurma sırasında çöken
         // süreç açılışta "önceki oturum beklenmedik bitti" olarak raporlanır (CS-K8SY6V; iPhone SessionHealth.stopping).

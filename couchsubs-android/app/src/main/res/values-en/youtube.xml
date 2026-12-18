@@ -15,10 +15,23 @@
     <string name="youtube_permission_cancelled">Screen sharing permission was canceled.</string>
     <string name="youtube_ended">Screen sharing ended. Grant Android permission again to restart.</string>
     <string name="youtube_sharing">Reading YouTube subtitles</string>
-    <string name="youtube_waiting">Waiting for video and playback status from the selected player.</string>
+    <string name="youtube_waiting">Waiting for the first screen capture frame.</string>
     <string name="youtube_paused">Dubbing paused. Edit the caption area or return to the player.</string>
     <string name="youtube_crop">Drag the frame over the video captions. Keep player controls and ads outside the frame. Use the notification to pause dubbing during ads or navigation.</string>
     <string name="youtube_resume">Resume dubbing</string>
     <string name="youtube_pause">Pause dubbing</string>
     <string name="youtube_controls">Manage YouTube session</string>
+    <string name="youtube_no_images">Screen sharing is delivering no frames. Stop sharing and select the player app again in the Android dialog. Protected video may be unavailable.</string>
+    <string name="youtube_invalid_image">Screen sharing sent an unreadable frame. Open the player and restart sharing.</string>
+    <string name="youtube_hidden">The shared app is hidden. Return to the player.</string>
+    <string name="youtube_return_to_player">Return to the player. JARVIS keeps the last video preview while its controls are open.</string>
+    <string name="youtube_player_paused">The player is paused, buffering, or reporting an ad.</string>
+    <string name="youtube_fallback">Reading the screen. Playback status is unavailable. Pause dubbing manually during seeks or ads if needed.</string>
+    <string name="youtube_projection_failed">Android could not start screen sharing or its foreground service. Grant permission again.</string>
+    <string name="youtube_display_failed">The shared display could not be connected to the image reader. Restart screen sharing.</string>
+    <string name="youtube_resize_failed">Screen sharing could not resize. Restart screen sharing.</string>
+    <string name="youtube_delivery_failed">A screen capture frame could not be sent to OCR. Restart screen sharing.</string>
+    <string name="youtube_frame_counts">This session · Captured %1$d · Sent to OCR %2$d · Fresh OCR %3$d</string>
+    <string name="youtube_back_to_player">Return to player</string>
+    <string name="youtube_black_image">The captured frames appear black. Check the player and the shared app. Protected content may be unavailable.</string>
 </resources>

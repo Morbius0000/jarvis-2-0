@@ -32,8 +32,8 @@ object FramePreview {
     }
 
     /** Çeviri hizmeti her karede çağırır; önizleme izlenmiyorsa hemen döner. */
-    fun offer(frame: VideoFrame, now: Long) {
-        if (watchers == 0 || now - last < INTERVAL_MS) return
+    fun offer(frame: VideoFrame, now: Long, retain: Boolean = false) {
+        if ((!retain && watchers == 0) || now - last < INTERVAL_MS) return
         last = now
         try {
             if (frame.width <= 0 || frame.height <= 0) return

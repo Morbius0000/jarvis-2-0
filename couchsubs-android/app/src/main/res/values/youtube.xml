@@ -15,10 +15,23 @@
     <string name="youtube_permission_cancelled">Ekran paylaşımı izni verilmedi.</string>
     <string name="youtube_ended">Ekran paylaşımı sonlandı. Yeniden başlatmak için Android’den tekrar izin verin.</string>
     <string name="youtube_sharing">YouTube altyazıları okunuyor</string>
-    <string name="youtube_waiting">Seçilen oynatıcıdan görüntü ve oynatma bilgisi bekleniyor.</string>
+    <string name="youtube_waiting">Ekran paylaşımından ilk kare bekleniyor.</string>
     <string name="youtube_paused">Dublaj bekletildi. Altyazı alanını düzenleyebilir veya oynatıcıya dönebilirsiniz.</string>
     <string name="youtube_crop">Çerçeveyi videonun altyazıları üzerine sürükleyin. Oynatıcı denetimlerini ve reklamları dışarıda bırakın. Reklam veya gezinme sırasında bildirimden dublajı bekletebilirsiniz.</string>
     <string name="youtube_resume">Dublaja devam et</string>
     <string name="youtube_pause">Dublajı beklet</string>
     <string name="youtube_controls">YouTube oturumunu yönet</string>
+    <string name="youtube_no_images">Ekran paylaşımı kare göndermiyor. Paylaşımı durdurup sistem penceresinden oynatıcı uygulamasını yeniden seçin. Korumalı görüntüler yakalanamayabilir.</string>
+    <string name="youtube_invalid_image">Ekran paylaşımı okunabilir bir görüntü göndermedi. Oynatıcıyı açıp paylaşımı yeniden başlatın.</string>
+    <string name="youtube_hidden">Paylaşılan uygulama görünmüyor. Oynatıcıya dönün.</string>
+    <string name="youtube_return_to_player">Oynatıcıya dönün. JARVIS açıkken son video önizlemesi korunur.</string>
+    <string name="youtube_player_paused">Oynatıcı duraklatıldı, hazırlanıyor veya reklam bildiriyor.</string>
+    <string name="youtube_fallback">Ekran okunuyor. Oynatma durumu bilinmiyor. Sarma veya reklam sırasında gerekirse dublajı bekletin.</string>
+    <string name="youtube_projection_failed">Ekran paylaşımı izni veya ön plan hizmeti başlatılamadı. İzni yeniden verin.</string>
+    <string name="youtube_display_failed">Paylaşılan ekran görüntü okuyucuya bağlanamadı. Paylaşımı yeniden başlatın.</string>
+    <string name="youtube_resize_failed">Ekran boyutu değişince paylaşım yenilenemedi. Paylaşımı yeniden başlatın.</string>
+    <string name="youtube_delivery_failed">Ekran karesi OCR hattına ulaştırılamadı. Paylaşımı yeniden başlatın.</string>
+    <string name="youtube_frame_counts">Bu oturum · Yakalanan kare %1$d · OCR’a verilen %2$d · Gerçek OCR %3$d</string>
+    <string name="youtube_back_to_player">Oynatıcıya dön</string>
+    <string name="youtube_black_image">Paylaşılan kareler siyah görünüyor. Oynatıcıyı ve paylaşım seçimini kontrol edin. Korumalı içerik okunamayabilir.</string>
 </resources>

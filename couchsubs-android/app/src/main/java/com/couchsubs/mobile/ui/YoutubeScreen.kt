@@ -108,13 +108,15 @@ internal fun YoutubeScreen(status: LiveStatus, onBack: () -> Unit, onVoiceSettin
                 Text(stringResource(R.string.youtube_voice_setup))
                 SecondaryButton(stringResource(R.string.settings), Modifier.fillMaxWidth(), onClick = onVoiceSettings)
             }
-            PrimaryButton(stringResource(R.string.youtube_start), Modifier.fillMaxWidth(), enabled = canonical != null && access) {
+            PrimaryButton(stringResource(R.string.youtube_start), Modifier.fillMaxWidth(), enabled = canonical != null) {
                 error = null
                 val manager = context.getSystemService(MediaProjectionManager::class.java)
                 projection.launch(manager.createScreenCaptureIntent())
             }
         } else {
             Text(if (status.youtubePaused) stringResource(R.string.youtube_paused) else status.phase)
+            status.youtubeCaptureIssue?.takeUnless { it == status.phase && !status.youtubePaused }?.let { Text(it) }
+            Text(stringResource(R.string.youtube_frame_counts, status.framesReceived, status.youtubeOcrSubmitted, status.youtubeOcrRead))
             Text(stringResource(R.string.youtube_crop))
             RegionPreview(crop) { value ->
                 cropValues = doubleArrayOf(value.top, value.bottom, value.left, value.right)
@@ -126,6 +128,9 @@ internal fun YoutubeScreen(status: LiveStatus, onBack: () -> Unit, onVoiceSettin
                     context.findActivity()?.moveTaskToBack(true)
                 }
             } else {
+                PrimaryButton(stringResource(R.string.youtube_back_to_player), Modifier.fillMaxWidth()) {
+                    context.findActivity()?.moveTaskToBack(true)
+                }
                 SecondaryButton(stringResource(R.string.youtube_pause), Modifier.fillMaxWidth()) { TranslationService.pauseYoutube(true) }
             }
             SecondaryButton(stringResource(R.string.stop), Modifier.fillMaxWidth()) { TranslationService.stop(context) }

@@ -28,26 +28,61 @@ internal object YoutubeVideoLink {
     }
 }
 
-/** The external player owns playback. A missing or ambiguous session is treated as paused. */
+/** Playback state adds pause and seek detection to an already authorized screen capture. */
 internal class YoutubePlaybackGate {
     data class Playback(val identity: Any, val positionMs: Long, val updatedAtMs: Long, val speed: Float, val playing: Boolean)
     data class Decision(val deliver: Boolean, val flush: Boolean)
     private var previous: Playback? = null
-    private var readyAt = Long.MAX_VALUE
+    private var readyAt: Long? = null
+    private var paused = false
+
+    fun reset() {
+        previous = null
+        readyAt = null
+        paused = false
+    }
 
     fun update(current: Playback?, now: Long): Decision {
-        val active = current?.takeIf { it.playing && it.speed.isFinite() && it.speed > 0f && it.positionMs >= 0L }
-        val old = previous
-        previous = active
-        if (active == null) {
-            readyAt = Long.MAX_VALUE
-            return Decision(deliver = false, flush = old != null)
+        if (current?.playing == false) {
+            val flush = !paused && readyAt != null
+            reset()
+            paused = true
+            return Decision(deliver = false, flush = flush)
         }
-        val jumped = old != null && (old.identity != active.identity ||
-            active.updatedAtMs > old.updatedAtMs &&
-            abs(active.positionMs - (old.positionMs + (active.updatedAtMs - old.updatedAtMs) * old.speed)) > 1100)
-        if (old == null || jumped) readyAt = now + 550
-        return Decision(now >= readyAt, flush = jumped)
+        // Do not undo a confirmed pause just because the paused player hid its session.
+        if (current == null && paused) return Decision(deliver = false, flush = false)
+        paused = false
+        val old = previous
+        val jumped = old != null && current != null && (old.identity != current.identity ||
+            old.positionMs >= 0 && current.positionMs >= 0 && old.speed.isFinite() && old.speed > 0 &&
+            current.updatedAtMs > old.updatedAtMs &&
+            abs(current.positionMs - (old.positionMs + (current.updatedAtMs - old.updatedAtMs) * old.speed.toDouble())) > 1100)
+        if (current != null) previous = current
+        val deadline = if (jumped) now + 550 else readyAt ?: (now + 550)
+        readyAt = deadline
+        return Decision(now >= deadline, flush = jumped)
+    }
+}
+
+/** Real RGBA rows can carry alignment padding, especially after an orientation change. */
+internal object YoutubeLuma {
+    fun copy(pixels: java.nio.ByteBuffer, width: Int, height: Int, rowStride: Int, pixelStride: Int,
+             output: ByteArray): Boolean {
+        if (width <= 0 || height <= 0 || pixelStride < 4 || width.toLong() * height > output.size) return false
+        val rowBytes = (width - 1L) * pixelStride + 3
+        val base = pixels.position()
+        if (rowStride < rowBytes || base + (height - 1L) * rowStride + rowBytes > pixels.limit()) return false
+        for (row in 0 until height) {
+            var at = base + row * rowStride
+            for (column in 0 until width) {
+                val r = pixels.get(at).toInt() and 255
+                val g = pixels.get(at + 1).toInt() and 255
+                val b = pixels.get(at + 2).toInt() and 255
+                output[row * width + column] = ((77 * r + 150 * g + 29 * b) shr 8).toByte()
+                at += pixelStride
+            }
+        }
+        return true
     }
 }
 
