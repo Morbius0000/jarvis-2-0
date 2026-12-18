@@ -35,7 +35,7 @@ jobs:
           tested_commit=2d49604457299aa72871558290a1ce07cafdf08f
           if [[ "$GITHUB_REF" == 'refs/heads/feat/android-jarvis-alpha10' ]] &&
             git fetch --no-tags --depth=1 origin "$tested_commit" &&
-            git diff --quiet "$tested_commit" HEAD -- :/ ':!.github/workflows/android-app.yml' &&
+            git diff --quiet "$tested_commit" HEAD -- :/ ':(top,exclude).github/workflows/android-app.yml' &&
             gh api "repos/$GITHUB_REPOSITORY/actions/runs/50336689672" --jq '.head_sha' | grep -Fx "$tested_commit" &&
             gh api "repos/$GITHUB_REPOSITORY/actions/runs/50336689672/jobs" --jq '.jobs[] | select(.name == "test") | .conclusion' | grep -Fx success; then
             echo 'The identical source passed the complete Android JVM suite in run 50336689672.'
