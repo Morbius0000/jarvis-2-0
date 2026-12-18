@@ -45,6 +45,7 @@ object BackgroundPip {
         activity.packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
 
     fun wanted(activity: Activity, status: LiveStatus): Boolean =
+        !status.youtube &&
         eligible(status.running, Services.settings.backgroundPip, supported(activity))
 
     private fun params(autoEnter: Boolean): PictureInPictureParams {

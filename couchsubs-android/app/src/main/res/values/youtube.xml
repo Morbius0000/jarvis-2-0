@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="youtube_title">YouTube ekran paylaşımı</string>
+    <string name="youtube_instructions">Videoda altyazıları açıp tam ekrana geçin. Android paylaşım penceresinde oynatıcı uygulamasını seçin. Altyazı alanını düzenlemek için JARVIS’e dönün.</string>
+    <string name="youtube_android_required">YouTube ekran paylaşımı Android 14 ve üzerini gerektirir.</string>
+    <string name="youtube_busy">YouTube paylaşımını başlatmadan önce çalışan çeviri oturumunu durdurun.</string>
+    <string name="youtube_link">YouTube video bağlantısı</string>
+    <string name="youtube_open_video">Videoyu aç</string>
+    <string name="youtube_player_unavailable">Seçilen oynatıcı açılamadı. YouTube veya Chrome’u seçin.</string>
+    <string name="youtube_playback_access_body">JARVIS duraklatma ve sarma sırasında dublajı bekletmek için seçilen oynatıcının Android medya durumunu okur. Bildirim içeriklerini okumaz veya kaydetmez.</string>
+    <string name="youtube_playback_access">Medya durumu erişimini aç</string>
+    <string name="youtube_notification">Durdurma ve bekletme bildirimini aç</string>
+    <string name="youtube_voice_setup">Profesyonel dublajı kullanmak için mevcut dublaj ayarlarını açın. Ücretli oturum kendi kredi onayını gerektirir.</string>
+    <string name="youtube_start">Ekran paylaşımını başlat</string>
+    <string name="youtube_permission_cancelled">Ekran paylaşımı izni verilmedi.</string>
+    <string name="youtube_ended">Ekran paylaşımı sonlandı. Yeniden başlatmak için Android’den tekrar izin verin.</string>
+    <string name="youtube_sharing">YouTube altyazıları okunuyor</string>
+    <string name="youtube_waiting">Seçilen oynatıcıdan görüntü ve oynatma bilgisi bekleniyor.</string>
+    <string name="youtube_paused">Dublaj bekletildi. Altyazı alanını düzenleyebilir veya oynatıcıya dönebilirsiniz.</string>
+    <string name="youtube_crop">Çerçeveyi videonun altyazıları üzerine sürükleyin. Oynatıcı denetimlerini ve reklamları dışarıda bırakın. Reklam veya gezinme sırasında bildirimden dublajı bekletebilirsiniz.</string>
+    <string name="youtube_resume">Dublaja devam et</string>
+    <string name="youtube_pause">Dublajı beklet</string>
+    <string name="youtube_controls">YouTube oturumunu yönet</string>
+</resources>

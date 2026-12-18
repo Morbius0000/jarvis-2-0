@@ -95,6 +95,8 @@ data class LiveStatus(
     val areasVersion: Int = 0,
     /** Oyun profilleri listesi değişti (eklendi, adı değişti, silindi, seçildi). */
     val profilesVersion: Int = 0,
+    val youtube: Boolean = false,
+    val youtubePaused: Boolean = false,
 ) {
     /**
      * Sunucunun olayı telefon ekranına: yeni satır öncekini üste iter; aynı cümlenin uzamış ya da düzelmiş okuması

@@ -3,7 +3,7 @@ name: android-app
 
 on:
   push:
-    branches: ["feat/android-jarvis-baseline", "feat/android-jarvis-streaming", "feat/android-jarvis-alpha4", "feat/android-jarvis-alpha5", "feat/android-jarvis-alpha6", "feat/android-jarvis-alpha7", "feat/android-jarvis-alpha8", "feat/android-jarvis-alpha9", "feat/android-jarvis-alpha10"]
+    branches: ["feat/android-jarvis-alpha11"]
     # tv-webos ve tv-tizen: telefondan kurulum için uygulamaya gömülen Samsung paketi bunlardan derlenir.
     paths: ["couchsubs-android/**", "design/yeni-arayuz/**", "core/Sources/CouchSubsCore/Resources/**", "scripts/fetch-packs.py", "tv-webos/**", "tv-tizen/**", ".github/workflows/android-app.yml"]
   workflow_dispatch:
@@ -30,17 +30,11 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
-          # The release retries changed this workflow only. Reuse the completed Gradle
-          # test job if every other tracked file matches the tested commit.
-          tested_commit=2d49604457299aa72871558290a1ce07cafdf08f
-          if [[ "$GITHUB_REF" == 'refs/heads/feat/android-jarvis-alpha10' ]] &&
-            git fetch --no-tags --depth=1 origin "$tested_commit" &&
-            git diff --quiet "$tested_commit" HEAD -- :/ ':(top,exclude).github/workflows/android-app.yml' &&
-            gh api "repos/$GITHUB_REPOSITORY/actions/runs/50336689672" --jq '.head_sha' | grep -Fx "$tested_commit" &&
-            gh api "repos/$GITHUB_REPOSITORY/actions/runs/50336689672/jobs" --jq '.jobs[] | select(.name == "test") | .conclusion' | grep -Fx success; then
-            echo 'The identical source passed the complete Android JVM suite in run 50336689672.'
-          else
-            gradle testDebugUnitTest -Pcouchsubs.skipNative=true -Pcouchsubs.requireTvPackages=true --no-daemon
+          if ! gradle testDebugUnitTest --max-workers=2 -Pcouchsubs.skipNative=true -Pcouchsubs.requireTvPackages=true --no-daemon > "$RUNNER_TEMP/jarvis-tests.log" 2>&1; then
+            details=$(grep -E '^e: |^Execution failed for task|^Caused by:|^> | FAILED' "$RUNNER_TEMP/jarvis-tests.log" | tail -n 16 | paste -sd ' ' | cut -c1-1600)
+            echo "::error::Android test task failed. $details"
+            tail -100 "$RUNNER_TEMP/jarvis-tests.log"
+            exit 1
           fi
       - uses: actions/upload-artifact@v4
         if: always()
@@ -52,19 +46,18 @@ jobs:
             couchsubs-android/app/build/test-results
 
   apk:
-    if: github.ref == 'refs/heads/feat/android-jarvis-baseline' || github.ref == 'refs/heads/feat/android-jarvis-streaming' || github.ref == 'refs/heads/feat/android-jarvis-alpha4' || github.ref == 'refs/heads/feat/android-jarvis-alpha5' || github.ref == 'refs/heads/feat/android-jarvis-alpha6' || github.ref == 'refs/heads/feat/android-jarvis-alpha7' || github.ref == 'refs/heads/feat/android-jarvis-alpha8' || github.ref == 'refs/heads/feat/android-jarvis-alpha9' || github.ref == 'refs/heads/feat/android-jarvis-alpha10'
+    if: github.ref == 'refs/heads/feat/android-jarvis-alpha11'
     needs: test
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Download the verified Alpha 9 APK for certificate comparison
-        if: github.ref == 'refs/heads/feat/android-jarvis-alpha10'
-        uses: actions/download-artifact@v4
+      - name: Check out the archived Alpha 10 APK
+        if: github.ref == 'refs/heads/feat/android-jarvis-alpha11'
+        uses: actions/checkout@v4
         with:
-          github-token: ${{ github.token }}
-          run-id: 50141024185
-          name: jarvis-android-arm64
-          path: ${{ runner.temp }}/jarvis-alpha9
+          ref: 841d0a80def799844ed26997abed2480ace998c1
+          path: alpha10-backup
+          sparse-checkout: archive/alpha10
       - name: JARVIS release signing
         env:
           KEYSTORE: ${{ secrets.JARVIS_ANDROID_KEYSTORE_BASE64 }}
@@ -79,27 +72,28 @@ jobs:
           umask 077
           printf '%s' "$KEYSTORE" | base64 --decode > "$RUNNER_TEMP/jarvis-release.jks"
           echo "ANDROID_KEYSTORE_FILE=$RUNNER_TEMP/jarvis-release.jks" >> "$GITHUB_ENV"
-      - name: Check the release key against the verified Alpha 9 APK
-        if: github.ref == 'refs/heads/feat/android-jarvis-alpha10'
+      - name: Check the release key against the verified Alpha 10 APK
+        if: github.ref == 'refs/heads/feat/android-jarvis-alpha11'
         shell: bash
         env:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.JARVIS_ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.JARVIS_ANDROID_KEY_ALIAS }}
         run: |
           apksigner=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
-          reference="$RUNNER_TEMP/jarvis-alpha9/JARVIS-2.0.0-alpha.9-arm64.apk"
+          (cd alpha10-backup/archive/alpha10 && sha256sum --strict --check SHA256SUMS)
+          reference=alpha10-backup/archive/alpha10/JARVIS-2.0.0-alpha.10-arm64.apk
           if [[ ! -f "$reference" ]]; then
-            echo "::error::Alpha 9 reference APK filename did not match the uploaded artifact."
+            echo "::error::Alpha 10 reference APK filename did not match the uploaded artifact."
             exit 1
           fi
-          if ! "$apksigner" verify --verbose --print-certs "$reference" > "$RUNNER_TEMP/alpha9-signature.txt" 2>&1; then
-            echo "::error::apksigner could not verify the Alpha 9 reference APK."
+          if ! "$apksigner" verify --verbose --print-certs "$reference" > "$RUNNER_TEMP/alpha10-reference-signature.txt" 2>&1; then
+            echo "::error::apksigner could not verify the Alpha 10 reference APK."
             exit 1
           fi
           sed -nE '/source stamp/Id; s/^.*certificate SHA-256 digest:[[:space:]]*([[:xdigit:]]{64})[[:space:]]*$/\1/Ip' \
-            "$RUNNER_TEMP/alpha9-signature.txt" | tr '[:upper:]' '[:lower:]' | sort -u > "$RUNNER_TEMP/alpha9-fingerprints.txt"
-          if [[ ! -s "$RUNNER_TEMP/alpha9-fingerprints.txt" ]]; then
-            echo "::error::Alpha 9 signer SHA-256 digest was missing from apksigner output."
+            "$RUNNER_TEMP/alpha10-reference-signature.txt" | tr '[:upper:]' '[:lower:]' | sort -u > "$RUNNER_TEMP/alpha10-reference-fingerprints.txt"
+          if [[ ! -s "$RUNNER_TEMP/alpha10-reference-fingerprints.txt" ]]; then
+            echo "::error::Alpha 10 signer SHA-256 digest was missing from apksigner output."
             exit 1
           fi
           if ! keytool -exportcert -keystore "$ANDROID_KEYSTORE_FILE" -alias "$ANDROID_KEY_ALIAS" \
@@ -108,8 +102,8 @@ jobs:
             exit 1
           fi
           sha256sum "$RUNNER_TEMP/jarvis-release-cert.der" | cut -d ' ' -f 1 > "$RUNNER_TEMP/configured-fingerprint.txt"
-          if ! cmp -s "$RUNNER_TEMP/alpha9-fingerprints.txt" "$RUNNER_TEMP/configured-fingerprint.txt"; then
-            echo "::error::The configured JARVIS certificate differs from the verified Alpha 9 signer."
+          if ! cmp -s "$RUNNER_TEMP/alpha10-reference-fingerprints.txt" "$RUNNER_TEMP/configured-fingerprint.txt"; then
+            echo "::error::The configured JARVIS certificate differs from the verified Alpha 10 signer."
             exit 1
           fi
       - name: chiaki-ng ve gereken alt modüller
@@ -145,29 +139,29 @@ jobs:
             exit 1
           fi
           mkdir -p ../dist
-          cp app/build/outputs/apk/release/*.apk ../dist/JARVIS-2.0.0-alpha.10-arm64.apk
-      - name: Verify package signature and compare the Alpha 9 certificate
+          cp app/build/outputs/apk/release/*.apk ../dist/JARVIS-2.0.0-alpha.11-arm64.apk
+      - name: Verify package signature and compare the Alpha 10 certificate
         shell: bash
         env:
-          APK: dist/JARVIS-2.0.0-alpha.10-arm64.apk
+          APK: dist/JARVIS-2.0.0-alpha.11-arm64.apk
         run: |
           apksigner=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
-          if ! "$apksigner" verify --verbose --print-certs "$APK" | tee "$RUNNER_TEMP/alpha10-signature.txt"; then
-            echo "::error::apksigner could not verify the signed Alpha 10 package."
+          if ! "$apksigner" verify --verbose --print-certs "$APK" | tee "$RUNNER_TEMP/alpha11-signature.txt"; then
+            echo "::error::apksigner could not verify the signed Alpha 11 package."
             exit 1
           fi
-          if [[ "$GITHUB_REF" == 'refs/heads/feat/android-jarvis-alpha10' ]]; then
+          if [[ "$GITHUB_REF" == 'refs/heads/feat/android-jarvis-alpha11' ]]; then
             sed -nE '/source stamp/Id; s/^.*certificate SHA-256 digest:[[:space:]]*([[:xdigit:]]{64})[[:space:]]*$/\1/Ip' \
-              "$RUNNER_TEMP/alpha10-signature.txt" | tr '[:upper:]' '[:lower:]' | sort -u > "$RUNNER_TEMP/alpha10-fingerprints.txt"
-            if ! cmp -s "$RUNNER_TEMP/alpha9-fingerprints.txt" "$RUNNER_TEMP/alpha10-fingerprints.txt"; then
-              echo "::error::The signed Alpha 10 package did not report the Alpha 9 signer fingerprint."
+              "$RUNNER_TEMP/alpha11-signature.txt" | tr '[:upper:]' '[:lower:]' | sort -u > "$RUNNER_TEMP/alpha11-fingerprints.txt"
+            if ! cmp -s "$RUNNER_TEMP/alpha10-reference-fingerprints.txt" "$RUNNER_TEMP/alpha11-fingerprints.txt"; then
+              echo "::error::The signed Alpha 11 package did not report the Alpha 10 signer fingerprint."
               exit 1
             fi
           fi
       - name: Verify application ID, version and native ABI
         shell: bash
         env:
-          APK: dist/JARVIS-2.0.0-alpha.10-arm64.apk
+          APK: dist/JARVIS-2.0.0-alpha.11-arm64.apk
         run: |
           unzip -Z1 "$APK" > "$RUNNER_TEMP/jarvis-apk-entries.txt"
           native_abis=$(awk -F/ '$1 == "lib" && NF >= 3 && $3 != "" {print $2}' "$RUNNER_TEMP/jarvis-apk-entries.txt" | sort -u)
@@ -175,17 +169,17 @@ jobs:
             echo "::error::The APK does not contain the expected ARM64-only native libraries."
             exit 1
           fi
-          if [[ "$GITHUB_REF" == 'refs/heads/feat/android-jarvis-alpha10' ]]; then
+          if [[ "$GITHUB_REF" == 'refs/heads/feat/android-jarvis-alpha11' ]]; then
             analyzer="$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer"
             app_id=$("$analyzer" manifest application-id "$APK")
             version_code=$("$analyzer" manifest version-code "$APK")
             version_name=$("$analyzer" manifest version-name "$APK")
-            if [[ "$app_id" != io.jarvis.dubbing.v2 || "$version_code" != 10 || "$version_name" != 2.0.0-alpha.10 ]]; then
+            if [[ "$app_id" != io.jarvis.dubbing.v2 || "$version_code" != 11 || "$version_name" != 2.0.0-alpha.11 ]]; then
               echo "::error::Unexpected package metadata: $app_id $version_code $version_name"
               exit 1
             fi
           fi
-          (cd dist && sha256sum JARVIS-2.0.0-alpha.10-arm64.apk > SHA256SUMS)
+          (cd dist && sha256sum JARVIS-2.0.0-alpha.11-arm64.apk > SHA256SUMS)
       - name: Remove signing file
         if: always()
         run: rm -f "$RUNNER_TEMP/jarvis-release.jks"

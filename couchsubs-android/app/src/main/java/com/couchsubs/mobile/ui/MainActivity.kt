@@ -47,6 +47,7 @@ object Routes {
     const val PAIR = "pair"
     const val TARGET = "target"
     const val MAIN = "main"
+    const val YOUTUBE = "youtube"
     const val PACKS = "packs"
     const val PROFILE = "profile"
     const val SETTINGS = "settings"
@@ -138,10 +139,10 @@ class MainActivity : ComponentActivity() {
                 }
                 // "Çeviri Başlayınca Ekranı Karart": görüntü ilk geldiğinde (oturumda bir kez) ekran kendiliğinden kararır.
                 LaunchedEffect(status.streaming) {
-                    if (status.streaming) ScreenDim.streamingStarted(this@MainActivity, LiveState.status.value)
+                    if (status.streaming && !status.youtube) ScreenDim.streamingStarted(this@MainActivity, LiveState.status.value)
                 }
                 // "Arka planda sürdür": çeviri sürerken uygulamadan çıkınca küçük pencere açılır (Android 12+'da sistem açar).
-                LaunchedEffect(status.running) { BackgroundPip.update(this@MainActivity, BackgroundPip.wanted(this@MainActivity, status)) }
+                LaunchedEffect(status.running, status.youtube) { BackgroundPip.update(this@MainActivity, BackgroundPip.wanted(this@MainActivity, status)) }
                 // Masaüstündeki gibi: uygulama açılınca ve TV her bağlandığında TV'deki CouchSubs sürümüne bakılır;
                 // eskiyse ana ekran "TV uygulamasını güncelle" önerir.
                 val tvConnected = status.connectedTvs > 0
@@ -222,10 +223,15 @@ class MainActivity : ComponentActivity() {
                                 TvAppUpdate.pending = tv
                                 navigation.navigate(Routes.TV_INSTALL)
                             },
+                            onYoutube = { navigation.navigate(Routes.YOUTUBE) },
                             onHome = currentEntry?.destination?.route == Routes.MAIN,
                         )
                         }
                         }
+                    }
+                    composable(Routes.YOUTUBE) {
+                        YoutubeScreen(status, onBack = { pop(navigation) },
+                            onVoiceSettings = { navigation.navigate(Routes.settings(SettingsPageId.TRANSLATION)) })
                     }
                     composable(Routes.PACKS) {
                         AppPage(null) {

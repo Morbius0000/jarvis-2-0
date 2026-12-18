@@ -26,6 +26,11 @@ object FramePreview {
         watchers = (watchers + if (on) 1 else -1).coerceAtLeast(0)
     }
 
+    internal fun clear() {
+        state.value = null
+        last = 0L
+    }
+
     /** Çeviri hizmeti her karede çağırır; önizleme izlenmiyorsa hemen döner. */
     fun offer(frame: VideoFrame, now: Long) {
         if (watchers == 0 || now - last < INTERVAL_MS) return

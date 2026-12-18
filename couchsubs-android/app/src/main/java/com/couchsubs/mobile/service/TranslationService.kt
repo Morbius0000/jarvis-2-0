@@ -47,6 +47,8 @@ import com.couchsubs.mobile.remoteplay.ConsoleFinder
 import com.couchsubs.mobile.remoteplay.ConsoleKind
 import com.couchsubs.mobile.remoteplay.DisconnectKind
 import com.couchsubs.mobile.remoteplay.FrameSource
+import com.couchsubs.mobile.remoteplay.YoutubeFrameSource
+import com.couchsubs.mobile.core.YoutubeSubtitleGate
 import com.couchsubs.mobile.remoteplay.FrameSourceFactory
 import com.couchsubs.mobile.remoteplay.RegisteredConsole
 import com.couchsubs.mobile.remoteplay.FrameSources
@@ -90,6 +92,37 @@ class TranslationService : Service() {
         private const val FAST_MAX_REUSE = 2
         private const val CHANNEL = "translation"
         private const val NOTIFICATION_ID = 1
+        private const val ACTION_YOUTUBE = "com.couchsubs.mobile.YOUTUBE_CAPTURE"
+        private const val ACTION_YOUTUBE_PAUSE = "com.couchsubs.mobile.YOUTUBE_PAUSE"
+        private const val EXTRA_CONSENT = "projectionConsent"
+        private const val EXTRA_PLAYER = "projectionPlayer"
+        private const val EXTRA_REGION = "projectionRegion"
+        private val YOUTUBE_PLAYERS = setOf("com.google.android.youtube", "com.android.chrome")
+
+        fun startYoutube(context: Context, consent: Intent, player: String, crop: CropRegion): Boolean {
+            if (Build.VERSION.SDK_INT < 34 || player !in YOUTUBE_PLAYERS ||
+                current?.begun == true || LiveState.status.value.running) return false
+            context.startForegroundService(Intent(context, TranslationService::class.java).apply {
+                action = ACTION_YOUTUBE
+                putExtra(EXTRA_CONSENT, consent)
+                putExtra(EXTRA_PLAYER, player)
+                putExtra(EXTRA_REGION, doubleArrayOf(crop.top, crop.bottom, crop.left, crop.right))
+            })
+            return true
+        }
+
+        fun youtubeRegion(crop: CropRegion) {
+            val service = current?.takeIf { it.youtube } ?: return
+            synchronized(service.youtubeDispatch) {
+                service.region = crop
+                service.flushYoutube()
+            }
+        }
+
+        fun pauseYoutube(paused: Boolean) {
+            current?.takeIf { it.youtube }?.setYoutubePaused(paused)
+        }
+
         private const val ACTION_STOP = "com.couchsubs.mobile.STOP"
         /** PS5'e çalışan oyunun sorulma aralığı (ortak havuz). */
         private const val GAME_PROBE_MS = 2 * 60 * 1000L
@@ -141,6 +174,7 @@ class TranslationService : Service() {
         /** Uygulamanın ekranı öne geldi (MainActivity.onStart): arka planda geçen süre ve şimdiki ısı günlüğe yazılır. */
         fun appReturned() {
             val service = current ?: return
+            if (service.youtube) service.setYoutubePaused(true)
             if (service.backgroundSince == 0L) return
             if (service.startedAt > 0 && !service.destroyed)
                 Backend.breadcrumb("uygulama öne geldi; arka planda ${(System.currentTimeMillis() - service.backgroundSince) / 1000} sn kaldı")
@@ -489,6 +523,30 @@ class TranslationService : Service() {
         } catch (_: java.util.concurrent.RejectedExecutionException) { null }
     }
     @Volatile private var session: FrameSource? = null
+    @Volatile private var youtube = false
+    @Volatile private var youtubePaused = false
+    @Volatile private var youtubeTitle: String? = null
+    private val youtubeDispatch = Any()
+    @Volatile private var youtubeEpoch = 0
+    private var lastYoutubeReadEpoch = -1
+    private val youtubeSubtitles = YoutubeSubtitleGate()
+
+    private fun flushYoutube(): Unit = synchronized(youtubeDispatch) {
+        youtubeEpoch++
+        youtubeSubtitles.interrupt()
+        rapidFrames.clear()
+        pipeline?.reset()
+        Services.dubberIfCreated?.stop()
+    }
+
+    private fun setYoutubePaused(paused: Boolean) {
+        if (youtubePaused == paused) return
+        youtubePaused = paused
+        (session as? YoutubeFrameSource)?.setPaused(paused)
+        if (paused) flushYoutube()
+        LiveState.update { it.copy(youtubePaused = paused) }
+        startInForeground(update = true)
+    }
     /** Konsol oturumunu yeniden kuran üretici ("Yeniden bağlan"); her yeni oturum [sourceGeneration]'ı artırır. */
     @Volatile private var sourceFactory: (() -> FrameSource)? = null
     @Volatile private var sourceGeneration = 0
@@ -787,11 +845,60 @@ class TranslationService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        startInForeground()
-        if (!begun) {
-            begun = true
-            begin()
+        if (intent?.action == ACTION_YOUTUBE_PAUSE) {
+            if (youtube) setYoutubePaused(!youtubePaused)
+            return START_NOT_STICKY
         }
+        if (begun) return START_NOT_STICKY
+
+        val replacement = if (intent?.action == ACTION_YOUTUBE) {
+            if (Build.VERSION.SDK_INT < 34) {
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            val consent = intent.getParcelableExtra(EXTRA_CONSENT, Intent::class.java)
+            val player = intent.getStringExtra(EXTRA_PLAYER)
+            val crop = intent.getDoubleArrayExtra(EXTRA_REGION)
+            if (consent == null || player !in YOUTUBE_PLAYERS || crop?.size != 4) {
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            youtube = true
+            region = CropRegion(crop[0], crop[1], crop[2], crop[3])
+            FramePreview.clear()
+            FrameSourceFactory { context, frame, _ ->
+                YoutubeFrameSource(context, android.app.Activity.RESULT_OK, consent, checkNotNull(player),
+                    onFrame = frame,
+                    onPreview = { FramePreview.offer(it, System.currentTimeMillis()) },
+                    onInterrupted = ::flushYoutube,
+                    onTitle = { youtubeTitle = it },
+                    onReady = { ready ->
+                        if (!destroyed) LiveState.update {
+                            it.withStreaming(ready).copy(phase = getString(if (ready)
+                                R.string.youtube_sharing else R.string.youtube_waiting))
+                        }
+                    },
+                    onEnded = {
+                        flushYoutube()
+                        if (!destroyed) {
+                            LiveState.update { it.copy(error = getString(R.string.youtube_ended)) }
+                            stopSelf()
+                        }
+                    },
+                    sampleInterval = { if (thermal < 2) 50 else com.couchsubs.mobile.core.ReadPace.intervalMs(thermal) },
+                ).also { it.setPaused(youtubePaused) }
+            }
+        } else null
+        try {
+            startInForeground()
+        } catch (error: SecurityException) {
+            if (!youtube) throw error
+            LiveState.update { it.copy(error = getString(R.string.youtube_ended)) }
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        begun = true
+        begin(replacement)
         return START_NOT_STICKY
     }
 
@@ -820,49 +927,62 @@ class TranslationService : Service() {
         stopSelf()
     }
 
-    private fun startInForeground() {
+    private fun startInForeground(update: Boolean = false) {
         val manager = getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(NotificationChannel(CHANNEL, getString(R.string.channel_translation), NotificationManager.IMPORTANCE_LOW))
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         val stop = PendingIntent.getService(this, 1, Intent(this, TranslationService::class.java).setAction(ACTION_STOP), PendingIntent.FLAG_IMMUTABLE)
         val notification = Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle(getString(R.string.notification_title))
-            .setContentText(getString(R.string.notification_text))
+            .setContentTitle(getString(if (youtube) R.string.youtube_title else R.string.notification_title))
+            .setContentText(getString(if (youtube) R.string.youtube_waiting else R.string.notification_text))
             .setContentIntent(open)
             .setOngoing(true)
             .addAction(Notification.Action.Builder(null, getString(R.string.stop), stop).build())
-            .build()
+            .apply {
+                if (youtube) {
+                    val pause = PendingIntent.getService(this@TranslationService, 2,
+                        Intent(this@TranslationService, TranslationService::class.java).setAction(ACTION_YOUTUBE_PAUSE),
+                        PendingIntent.FLAG_IMMUTABLE)
+                    addAction(Notification.Action.Builder(null, getString(
+                        if (youtubePaused) R.string.youtube_resume else R.string.youtube_pause), pause).build())
+                }
+            }.build()
+        if (update) {
+            manager.notify(NOTIFICATION_ID, notification)
+            return
+        }
         // Android 14+: ağdaki cihazlarla (PS5, TV) sürekli konuşan hizmet "connectedDevice" türündedir.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
-            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
+            startForeground(NOTIFICATION_ID, notification, if (youtube)
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION else ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
         else startForeground(NOTIFICATION_ID, notification)
     }
 
-    private fun begin() {
+    private fun begin(projection: FrameSourceFactory? = null) {
         // Çeviri dışında açılan bekleme sunucusu aynı kapıyı tutar; oturumun sunucusundan önce kapanır.
         stopStandby()
-        demo = demoRequested
+        demo = !youtube && demoRequested
         demoRequested = false
-        val xbox = settings.xbox && !demo
+        val xbox = settings.xbox && !demo && !youtube
         val console = settings.console
         psKind = console?.kind ?: ConsoleKind.PS5
         val accountId = settings.accountId
         // Xbox (Beta): Microsoft girişi ve seçili Xbox yeter; PSN ve PS5 eşlemesi gerekmez.
-        if (demo) {
-            // Deneme modunda eşleme gerekmez.
+        if (demo || youtube) {
+            // No console credentials are needed for a local image source.
         } else if (xbox && (settings.xboxConsole == null || !Services.xboxAuth.signedIn)) {
             LiveState.update { it.copy(running = false, error = getString(R.string.error_xbox_not_ready)) }
             stopSelf()
             return
         }
-        if (!demo && !xbox && (console == null || accountId == null)) {
+        if (!demo && !youtube && !xbox && (console == null || accountId == null)) {
             LiveState.update { it.copy(running = false, error = getString(R.string.error_not_paired)) }
             stopSelf()
             return
         }
         // Yerine geçen kaynak yalnız debug yapısında kurulur (Play görüntüleri için kayıtlı klip); PS5 kitaplığı gerekmez.
-        val replacement = if (demo) FrameSourceFactory { _, onFrame, onState -> SampleFrameSource(onFrame, onState) }
+        val replacement = projection ?: if (demo) FrameSourceFactory { _, onFrame, onState -> SampleFrameSource(onFrame, onState) }
             else FrameSources.replacement
         if (replacement == null && !xbox && !NativeBridge.available) {
             LiveState.update { it.copy(running = false, error = getString(R.string.error_native)) }
@@ -890,7 +1010,7 @@ class TranslationService : Service() {
         com.couchsubs.mobile.translation.SentenceTranslator.responseLog = Backend::breadcrumb
         startedAt = System.currentTimeMillis()
         memoryGuard.reset()
-        LiveState.update { LiveStatus(running = true, demo = demo, phase = getString(R.string.phase_preparing), startedAt = startedAt, engineLabel = engineLabel()) }
+        LiveState.update { LiveStatus(running = true, demo = demo, youtube = youtube, phase = getString(R.string.phase_preparing), startedAt = startedAt, engineLabel = engineLabel()) }
         TvAwayAlert.reset(this)
         Telemetry.event(Telemetry.SESSION_START, "target" to settings.target.name.lowercase(), "engine" to settings.engine.name.lowercase(),
             "packs" to settings.packsEnabled)
@@ -914,7 +1034,7 @@ class TranslationService : Service() {
     }
 
     private fun setup(console: RegisteredConsole?, accountId: ByteArray?, replacement: FrameSourceFactory?) {
-        val xboxConsole = if (settings.xbox && !demo) settings.xboxConsole else null
+        val xboxConsole = if (settings.xbox && !demo && !youtube) settings.xboxConsole else null
         // Paketler ücretsiz: uygulamayla gelenler ve sunucudan inmiş güncel sürümler. Ayardan kapatılırsa aranmaz.
         // Önceki oturumun kitaplığı yenisi açılmadan bırakılır; ikisi birden bellekte kalırsa GTA 6 paketi açılamıyordu (#1282).
         PlayedGame.packs = null
@@ -995,15 +1115,17 @@ class TranslationService : Service() {
         targetListener = settings.onTargetChanged { server?.sendsToTv = settings.target.showsOnTv }
         // Xbox sesi çeviri sürerken hemen değişir; Xbox'a yeni oturum açılmaz (#871, iPhone/Mac/Windows ile aynı).
         xboxAudioListener = settings.onXboxAudioChanged { session?.setPlayAudio(settings.xboxAudioOnDevice) }
-        region = settings.region
-        extraAreas = settings.extraAreas.watched(settings.areaPreset)
-        fullScreenArea = settings.areaPreset == com.couchsubs.mobile.core.AreaPreset.FULL
-        refreshPresetAreas()
-        areasListener = settings.onAreasChanged {
+        if (!youtube) {
             region = settings.region
             extraAreas = settings.extraAreas.watched(settings.areaPreset)
             fullScreenArea = settings.areaPreset == com.couchsubs.mobile.core.AreaPreset.FULL
             refreshPresetAreas()
+            areasListener = settings.onAreasChanged {
+                region = settings.region
+                extraAreas = settings.extraAreas.watched(settings.areaPreset)
+                fullScreenArea = settings.areaPreset == com.couchsubs.mobile.core.AreaPreset.FULL
+                refreshPresetAreas()
+            }
         }
         try {
             // 8787 doluysa sunucu kendisi sabit yedek portlara (8790, 8791) geçer; TV uygulaması onları da arar (#1709).
@@ -1014,8 +1136,10 @@ class TranslationService : Service() {
             LiveState.update { it.copy(serverPortBusy = busy == SubtitleServer.DEFAULT_PORT) }
             subtitleServer.sendStyle(settings.style)
             liveServer = subtitleServer
-            launchTv(subtitleServer.accessKey)
-            watchSenderAddress()
+            if (!youtube) {
+                launchTv(subtitleServer.accessKey)
+                watchSenderAddress()
+            }
         } catch (error: Exception) {
             Log.e(TAG, "SSE server", error)
             LiveState.update { it.copy(error = getString(R.string.error_port)) }
@@ -1029,7 +1153,7 @@ class TranslationService : Service() {
         // çeviri motoru çalışır, uygulama kapanmaz ve PS5 bağlantısı kopmaz.
         // Deneme satırları paketlerde aranmaz.
         // Paketler İngilizce→Türkçedir: oyunun dili başkaysa aranmaz (Mac/iPhone ile aynı).
-        var packTitles = if (!settings.packsEnabled || demo || settings.sourceLanguage != "en") null else try {
+        var packTitles = if (!settings.packsEnabled || demo || youtube || settings.sourceLanguage != "en") null else try {
             library.infos.associate { it.id to it.title }
         } catch (error: OutOfMemoryError) {
             Log.e(TAG, "packs", error)
@@ -1037,7 +1161,7 @@ class TranslationService : Service() {
         }
         Backend.breadcrumb("çeviri: paketler ${packTitles?.size ?: "yok"}")
         // Paketler kapalıyken de oyun okunan satırlardan tanınır (#1443): GTA 6 telefonu oyun bilinmeden aranmaz.
-        var identifyFromPacks = !demo && settings.sourceLanguage == "en"
+        var identifyFromPacks = !demo && !youtube && settings.sourceLanguage == "en"
         // Ayarlardan paket içe aktarılınca ya da silinince bu oturumun paketleri hemen yeniden okunur.
         Services.onLocalPacksChanged = {
             try {
@@ -1159,53 +1283,55 @@ class TranslationService : Service() {
                 LiveState.update { it.copy(error = error?.let { getString(R.string.error_translation) }) }
             }
         }
-        // Ek alanlar aynı paketlerle ve aynı motorla (ayrı bir örnekle; altyazının bağlamına karışmasın) çevrilir; satırları
-        // ortak havuza önerilmez (arayüz yazıları havuzu kirletmesin). Mac ve iPhone ile aynı.
-        val areaReader = SubtitleReader(settings.sourceLanguage).also { regionReader = it }
-        // Ön okuma, bulut kotasını tüketmemeli veya paketin son eşleşmesini (oyun tanıma) değiştirmemeli.
-        val areaTranslator = engineTranslator(free.separate())
-        val earlyTranslator = if (settings.engine == EngineChoice.FREE && packTitles == null) engineTranslator(free.separate()) else null
-        regionWatcher = com.couchsubs.mobile.core.RegionWatcher({ crop -> (regionReader ?: areaReader).read(crop.pixels as RegionPixels) },
-            areaTranslator, subtitleServer,
-            prefetchWork = regionPrefetch,
-            prefetchTranslator = earlyTranslator ?: areaTranslator,
-            readPhone = { flat -> (regionReader ?: areaReader).read(RegionPixels(flat.nv21, flat.width, flat.height, 0L)) }).apply {
-            prefetchesTranslations = earlyTranslator != null
-            // Kendi ek alandaki tuş çubuğu da arayüz sözlüğünden (#1606; Mac/iPhone ve Windows gibi, hedef dil Türkçe).
-            translatesUiCommands = settings.sourceLanguage == "en" && settings.targetLanguage == "tr"
-            subtitleEcho = com.couchsubs.mobile.core.SubtitleEcho.shared
-            // Aşama süreleri (okuma, çizim, telefon izleme, bütün kare kopyası) 30 sn'de bir (beta.103 yavaşlık bildirimi).
-            onTiming = { Log.i(TAG, it) }
-            // Ek alanda (telefon mesajı, görev, bildirim) okunup çevrilmeyen yazının nedeni, telefon satırları ve düzeni altyazı
-            // günlüğüne; kalıcı günlüğe de seyreltilerek ([diag], #1654).
-            onLog = { diag(it) }
-            // Ayarlar'daki ekran yazısı türleri (telefon, görev, yardım/eylemler, menüler, diğer).
-            allows = { kind -> settings.screenTextAllows(kind) }
-            // "GTA 6 Telefon Mesajları: Yanda Panel / Balonların Üstünde"; panelin yazısı altyazı boyutuyla (Mac ile aynı).
-            phonePanel = {
-                com.couchsubs.mobile.core.PhonePanelOptions(settings.phoneMessagesPanel,
-                    com.couchsubs.mobile.core.ScreenPhoneCard.textScale(settings.style.fontSize))
-            }
-            // Altyazı okuması yavaşsa ya da uzun süredir bitmediyse ek alanlar seyrek okunur (Mac, iPhone ve Windows ile aynı).
-            slowdown = {
-                val since = readStartedAt
-                com.couchsubs.mobile.core.ReadPressure.slowdown(lastOcrMs,
-                    if (since == 0L) 0L else com.couchsubs.mobile.core.monotonicClock() - since)
-            }
-            // Okunup yazı bulunamayan ya da gürültü çıkan otomatik alan: bulucu o görüntüyü bir daha önermez.
-            onAutoRejected = { id ->
-                detector.rejected(id)
-                autoAreas = detector.areas
-            }
-            // Menüde okunan tuş ipucu ya da görev/HUD yazısı menü bileşeni sayılmaz (#1240).
-            onAutoHud = { id -> detector.markHud(id) }
-            // Konsolun ana ekranı görülünce paketten tanınan oyun bırakılır (#1576; Windows, Mac ve iPhone aynı).
-            onTextRead = { text -> if (!demo) PlayedGame.noteScreenText(text) }
-            packLookup = { text ->
-                if (packTitles != null && settings.packsEnabled) {
-                    library.setDisabled(settings.disabledPacks)
-                    PackLookup.match(library, text)
-                } else null
+        if (!youtube) {
+            // Ek alanlar aynı paketlerle ve aynı motorla (ayrı bir örnekle; altyazının bağlamına karışmasın) çevrilir; satırları
+            // ortak havuza önerilmez (arayüz yazıları havuzu kirletmesin). Mac ve iPhone ile aynı.
+            val areaReader = SubtitleReader(settings.sourceLanguage).also { regionReader = it }
+            // Ön okuma, bulut kotasını tüketmemeli veya paketin son eşleşmesini (oyun tanıma) değiştirmemeli.
+            val areaTranslator = engineTranslator(free.separate())
+            val earlyTranslator = if (settings.engine == EngineChoice.FREE && packTitles == null) engineTranslator(free.separate()) else null
+            regionWatcher = com.couchsubs.mobile.core.RegionWatcher({ crop -> (regionReader ?: areaReader).read(crop.pixels as RegionPixels) },
+                areaTranslator, subtitleServer,
+                prefetchWork = regionPrefetch,
+                prefetchTranslator = earlyTranslator ?: areaTranslator,
+                readPhone = { flat -> (regionReader ?: areaReader).read(RegionPixels(flat.nv21, flat.width, flat.height, 0L)) }).apply {
+                prefetchesTranslations = earlyTranslator != null
+                // Kendi ek alandaki tuş çubuğu da arayüz sözlüğünden (#1606; Mac/iPhone ve Windows gibi, hedef dil Türkçe).
+                translatesUiCommands = settings.sourceLanguage == "en" && settings.targetLanguage == "tr"
+                subtitleEcho = com.couchsubs.mobile.core.SubtitleEcho.shared
+                // Aşama süreleri (okuma, çizim, telefon izleme, bütün kare kopyası) 30 sn'de bir (beta.103 yavaşlık bildirimi).
+                onTiming = { Log.i(TAG, it) }
+                // Ek alanda (telefon mesajı, görev, bildirim) okunup çevrilmeyen yazının nedeni, telefon satırları ve düzeni altyazı
+                // günlüğüne; kalıcı günlüğe de seyreltilerek ([diag], #1654).
+                onLog = { diag(it) }
+                // Ayarlar'daki ekran yazısı türleri (telefon, görev, yardım/eylemler, menüler, diğer).
+                allows = { kind -> settings.screenTextAllows(kind) }
+                // "GTA 6 Telefon Mesajları: Yanda Panel / Balonların Üstünde"; panelin yazısı altyazı boyutuyla (Mac ile aynı).
+                phonePanel = {
+                    com.couchsubs.mobile.core.PhonePanelOptions(settings.phoneMessagesPanel,
+                        com.couchsubs.mobile.core.ScreenPhoneCard.textScale(settings.style.fontSize))
+                }
+                // Altyazı okuması yavaşsa ya da uzun süredir bitmediyse ek alanlar seyrek okunur (Mac, iPhone ve Windows ile aynı).
+                slowdown = {
+                    val since = readStartedAt
+                    com.couchsubs.mobile.core.ReadPressure.slowdown(lastOcrMs,
+                        if (since == 0L) 0L else com.couchsubs.mobile.core.monotonicClock() - since)
+                }
+                // Okunup yazı bulunamayan ya da gürültü çıkan otomatik alan: bulucu o görüntüyü bir daha önermez.
+                onAutoRejected = { id ->
+                    detector.rejected(id)
+                    autoAreas = detector.areas
+                }
+                // Menüde okunan tuş ipucu ya da görev/HUD yazısı menü bileşeni sayılmaz (#1240).
+                onAutoHud = { id -> detector.markHud(id) }
+                // Konsolun ana ekranı görülünce paketten tanınan oyun bırakılır (#1576; Windows, Mac ve iPhone aynı).
+                onTextRead = { text -> if (!demo) PlayedGame.noteScreenText(text) }
+                packLookup = { text ->
+                    if (packTitles != null && settings.packsEnabled) {
+                        library.setDisabled(settings.disabledPacks)
+                        PackLookup.match(library, text)
+                    } else null
+                }
             }
         }
         background.scheduleWithFixedDelay({ linePool.flush() }, LinePool.FLUSH_INTERVAL_MS, LinePool.FLUSH_INTERVAL_MS, TimeUnit.MILLISECONDS)
@@ -1231,6 +1357,8 @@ class TranslationService : Service() {
 
         val onFrame: (com.couchsubs.mobile.remoteplay.VideoFrame) -> Unit = onFrame@{ frame ->
             val now = System.currentTimeMillis()
+            val captureEpoch = youtubeEpoch
+            if (youtube && youtubePaused) return@onFrame
             // Bellek sınırdaysa (MemoryGuard) önbellekler boşaltılır, telefon araması ve kare işleme birkaç saniye seyrekleşir
             // (iPhone ile aynı; #1488, #1490, #1492, #1494). Çeviri kesilmez.
             val memory = memoryGuard.frame(now) { memoryNow() }
@@ -1255,18 +1383,20 @@ class TranslationService : Service() {
                 rapidFrames.clear()
                 return@onFrame
             }
-            if (screenRequested.compareAndSet(true, false)) startScreen(frame)
-            else if (screenRefreshRequested.compareAndSet(true, false)) startScreen(frame, refresh = true)
-            else followTick(frame, now)
-            // Çevirisi gösterilen ekran yazıları hâlâ yerinde mi: özgün yazı kalkınca çevirisi de bu karede kalkar
-            // (ScreenPresence; Mac/iPhone/Windows aynı). Parlaklık karenin Y düzleminden okunur.
-            server?.let { live ->
-                val buffer = frame.buffer
-                val limit = buffer.capacity()
-                live.observe { box ->
-                    com.couchsubs.mobile.core.ScreenPresence.patch(box, frame.width, frame.height) { x, y ->
-                        val index = y * frame.rowStride + x
-                        if (index < limit) buffer.get(index).toInt() and 0xFF else 0
+            if (!youtube) {
+                if (screenRequested.compareAndSet(true, false)) startScreen(frame)
+                else if (screenRefreshRequested.compareAndSet(true, false)) startScreen(frame, refresh = true)
+                else followTick(frame, now)
+                // Çevirisi gösterilen ekran yazıları hâlâ yerinde mi: özgün yazı kalkınca çevirisi de bu karede kalkar
+                // (ScreenPresence; Mac/iPhone/Windows aynı). Parlaklık karenin Y düzleminden okunur.
+                server?.let { live ->
+                    val buffer = frame.buffer
+                    val limit = buffer.capacity()
+                    live.observe { box ->
+                        com.couchsubs.mobile.core.ScreenPresence.patch(box, frame.width, frame.height) { x, y ->
+                            val index = y * frame.rowStride + x
+                            if (index < limit) buffer.get(index).toInt() and 0xFF else 0
+                        }
                     }
                 }
             }
@@ -1290,7 +1420,7 @@ class TranslationService : Service() {
                     ((settings.nativeTurkishDubbing && settings.extraDubbingOcrVerification) ||
                         (settings.professionalDubbing && (settings.smartSubtitleOcr || settings.rapidDialogueCapture) && !demo))) == 0L
             val captureClock = com.couchsubs.mobile.core.monotonicClock()
-            val recallKey = listOf(sourceGeneration, area, frame.width, frame.height, reader, settings.sourceLanguage)
+            val recallKey = listOf(sourceGeneration, captureEpoch, area, frame.width, frame.height, reader, settings.sourceLanguage)
             if (!recall) rapidFrames.clear()
             else if (reading.get() || !due) {
                 val offered = rapidFrames.offer(recallKey, captureClock) {
@@ -1380,15 +1510,17 @@ class TranslationService : Service() {
                     val frameGeneration = sourceGeneration
                     try {
                         ocr.execute {
-                            if (frameGeneration != sourceGeneration || area != region || destroyed) {
+                            if (frameGeneration != sourceGeneration || area != region || destroyed ||
+                                (youtube && (youtubePaused || captureEpoch != youtubeEpoch))) {
                                 reading.set(false)
-                            } else read(pixels, area, sample?.capturedAt ?: capturedAt, phone, unconfirmed, cards)
+                            } else read(pixels, area, sample?.capturedAt ?: capturedAt, phone, unconfirmed, cards, captureEpoch)
                         }
                     } catch (_: java.util.concurrent.RejectedExecutionException) {
                         reading.set(false)
                     }
                 }
             }
+            if (youtube) return@onFrame
             offerScreenText(frame)
             // Ek alanlar saniyede bir, kendi iş parçacığında okunur; altyazı okumasını beklemez, onu bekletmez.
             // Oyun telefonu açıkken telefonun yazıları telefon okuyucusundadır; kenar bildirimi sayılmaz (telefon çevirisi
@@ -1519,7 +1651,8 @@ class TranslationService : Service() {
                 ?: StreamSession(settings.console ?: console!!, accountId!!, onFrame, stateOf,
                     onConsoleMoved = { moved -> settings.console = moved }, loginPasscode = settings.loginPasscode)
         }
-        sourceFactory = makeSource
+        // A MediaProjection token is single-use. Reconnecting requires fresh consent.
+        sourceFactory = makeSource.takeUnless { youtube }
         val source = makeSource()
         synchronized(lifecycle) {
             // Kurulum sürerken durdurulduysa (onDestroy çalıştı) açılan bağlantı başlatılmaz.
@@ -1532,10 +1665,13 @@ class TranslationService : Service() {
             Backend.breadcrumb(if (xboxConsole != null) "çeviri: Xbox oturumu açılıyor" else "çeviri: PS5 oturumu açılıyor")
             source.start()
         }
-        markReconnectStart()
+        if (!youtube) markReconnectStart()
         background.scheduleWithFixedDelay({
             // Kare sayacıyla "oyunun kendi altyazısını açın" ipucu da güncellenir (SubtitleOffTip; GitHub #503, #566).
-            session?.let { s -> LiveState.update { it.withFrames(s.framesReceived, System.currentTimeMillis()) } }
+            session?.let { source -> LiveState.update {
+                if (youtube) it.copy(framesReceived = source.framesReceived)
+                else it.withFrames(source.framesReceived, System.currentTimeMillis())
+            } }
         }, 2, 2, TimeUnit.SECONDS)
         background.scheduleWithFixedDelay({ writeHealth(); writeMemoryBreakdown() }, SessionHealth.INTERVAL_MS, SessionHealth.INTERVAL_MS, TimeUnit.MILLISECONDS)
         // Bellek hızla artarsa on dakikayı beklemeden ara satır (#1488, #1490, #1492; iPhone ile aynı).
@@ -1983,7 +2119,7 @@ class TranslationService : Service() {
 
     private fun read(pixels: RegionPixels, area: CropRegion, capturedAt: Long,
                      phone: com.couchsubs.mobile.core.ScreenPhoneCard.Handset? = null, unconfirmed: Boolean = false,
-                     cards: com.couchsubs.mobile.core.GrayFrame? = null) {
+                     cards: com.couchsubs.mobile.core.GrayFrame? = null, captureEpoch: Int = 0) {
         try {
             // Bölge değişmediyse (aynı altyazı duruyor) yeniden okunmaz; son okuma hattı yine besler (kararlılık ve
             // silme saate bağlıdır, Windows'taki ReadScheduler gibi). Aynı okuma en çok 20 kare (hızlı okumada 2) kullanılır.
@@ -1996,7 +2132,10 @@ class TranslationService : Service() {
             val started = com.couchsubs.mobile.core.monotonicClock()
             val smartRequested = settings.dubbingEnabled && settings.professionalDubbing && settings.smartSubtitleOcr && !demo
             val smart = smartRequested && !guarded && !detector.menu && !unconfirmed && phone == null && cards == null
-            val modeChanged = lastSmartOcr != smartRequested
+            val epochChanged = youtube && lastYoutubeReadEpoch != captureEpoch
+            if (epochChanged) dubbingReadGuard.reset()
+            if (youtube) lastYoutubeReadEpoch = captureEpoch
+            val modeChanged = lastSmartOcr != smartRequested || epochChanged
             lastSmartOcr = smartRequested
             if (modeChanged || !smart) inkReuse.reset()
             val activeReader = reader ?: return
@@ -2024,7 +2163,7 @@ class TranslationService : Service() {
             }
             // Native interaction prompts intentionally bypass the dialogue-only HUD filter, but only on
             // explicit opt-in, within the selected OCR region, and never when dialogue or a menu is present.
-            val promptsOn = settings.nativeTurkishDubbing && settings.nativePromptDubbing && settings.dubbingEnabled
+            val promptsOn = !youtube && settings.nativeTurkishDubbing && settings.nativePromptDubbing && settings.dubbingEnabled
             val dialogueReading = if (settings.nativeTurkishDubbing && settings.dubbingEnabled) com.couchsubs.mobile.core.Reading(result.lines.filterNot {
                 val hud = com.couchsubs.mobile.core.LiveDubbingPolicy.isHud(it.text)
                 if (hud && !reused && settings.professionalDubbing) Services.dubber.liveStats.hud(1)
@@ -2039,7 +2178,7 @@ class TranslationService : Service() {
                 if (command != null) Services.dubber.speak(
                     listOf(com.couchsubs.mobile.core.SpokenLine(command, command)), settings.dubbingCast, settings.dubbingOutput)
             } else if (!promptsOn) nativePrompts.reset()
-            current.process(dialogueReading, area.box,
+            fun process(reading: com.couchsubs.mobile.core.Reading) = current.process(reading, area.box,
                 com.couchsubs.mobile.core.RegionSignature.of(pixels.nv21, pixels.width, pixels.height),
                 capturedAt, ocrMs, phone, reused = reused,
                 rapidDialogue = settings.dubbingEnabled && settings.professionalDubbing &&
@@ -2047,6 +2186,12 @@ class TranslationService : Service() {
                 darkInk = com.couchsubs.mobile.core.InkTone.sampler(pixels.gray),
                 packageLook = com.couchsubs.mobile.core.PackageText.sampler(pixels.gray, pixels.color), unconfirmed = unconfirmed,
                 noticeCard = cards?.let { com.couchsubs.mobile.core.NoticeCard.sampler(it) })
+            if (youtube) synchronized(youtubeDispatch) {
+                if (!destroyed && !youtubePaused && captureEpoch == youtubeEpoch) {
+                    if (youtubeSubtitles.isPlayerChrome(result, youtubeTitle)) flushYoutube()
+                    else process(youtubeSubtitles.filter(dialogueReading, area.box))
+                }
+            } else process(dialogueReading)
         } catch (error: java.util.concurrent.TimeoutException) {
             inkReuse.reset()
             reusedReads = DEFAULT_MAX_REUSE
@@ -2348,6 +2493,11 @@ class TranslationService : Service() {
 
     override fun onDestroy() {
         synchronized(lifecycle) { destroyed = true }
+        if (youtube) {
+            session?.dispose()
+            flushYoutube()
+            FramePreview.clear()
+        }
         rapidFrames.clear()
         addressWatcher?.stop()
         addressWatcher = null
@@ -2381,7 +2531,7 @@ class TranslationService : Service() {
         wifiLocks.forEach { lock -> runCatching { if (lock.isHeld) lock.release() } }
         wifiLocks = emptyList()
         tvReconnectTimer?.cancel(false)
-        LiveState.update { it.copy(running = false, phase = "", streaming = false, framesSince = null, subtitleOffTip = false, tvOpenProblem = null, tvReconnecting = false, tvLostWhileAway = false, current = "", previous = "", regions = emptyList(), screen = emptyList(), screenState = LiveStatus.ScreenState.IDLE) }
+        LiveState.update { it.copy(running = false, youtube = false, youtubePaused = false, phase = "", streaming = false, framesSince = null, subtitleOffTip = false, tvOpenProblem = null, tvReconnecting = false, tvLostWhileAway = false, current = "", previous = "", regions = emptyList(), screen = emptyList(), screenState = LiveStatus.ScreenState.IDLE) }
         TvAwayAlert.reset(this)
         // Çeviri izi durdurma işi bittikten sonra silinir (önceden onDestroy'un başındaydı): durdurma sırasında çöken
         // süreç açılışta "önceki oturum beklenmedik bitti" olarak raporlanır (CS-K8SY6V; iPhone SessionHealth.stopping).

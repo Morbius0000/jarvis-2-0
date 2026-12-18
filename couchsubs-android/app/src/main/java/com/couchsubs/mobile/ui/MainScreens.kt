@@ -149,6 +149,7 @@ fun MainScreen(
     onTvUpdate: (InstalledTv) -> Unit = {},
     /** Ana ekran en üstte (geçişte ya da üstünde başka ekran varken false): tanıtım popup'ı yalnız o zaman açılır. */
     onHome: Boolean = true,
+    onYoutube: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val settings = Services.settings
@@ -197,7 +198,12 @@ fun MainScreen(
             AnimatedContent(status.running, transitionSpec = { fadeIn(tween(MOTION_MS)) togetherWith fadeOut(tween(MOTION_MS)) },
                 label = "running") { running ->
                 if (running) CompositionLocalProvider(LocalAdBand provides false) {
-                    RunningScreen(status, topBar, if (status.demo) onExitDemo else onStop, onPhoneView, onTvUpdate)
+                    if (status.youtube && onYoutube != null) ScreenScaffold(top = topBar) {
+                        Heading(stringResource(R.string.youtube_title), status.phase)
+                        AnimatedNote(status.error)
+                        PrimaryButton(stringResource(R.string.youtube_controls), Modifier.fillMaxWidth(), onClick = onYoutube)
+                        SecondaryButton(stringResource(R.string.stop), Modifier.fillMaxWidth(), onClick = onStop)
+                    } else RunningScreen(status, topBar, if (status.demo) onExitDemo else onStop, onPhoneView, onTvUpdate)
                 }
                 else ScreenScaffold(top = topBar, ambient = true, bottom = {
                     // PS5 eşlenmemişse (kurulum atlandı) başlatmak yerine eşleme açılır.
@@ -216,6 +222,7 @@ fun MainScreen(
                         NoteTile(stringResource(ConsoleText.unpairedNote(xbox)), Tokens.Color.secondary)
                     }
                     AnimatedNote(status.error)
+                    if (onYoutube != null) SecondaryButton(stringResource(R.string.youtube_title), Modifier.fillMaxWidth(), onClick = onYoutube)
                     TvAppUpdateCard(onTvUpdate)
                     // Perde: TV önizlemesi kahraman alan; altyazının nerede görüneceğini gösterir, dokununca hedef seçilir.
                     val targetLabel = targetName(settings)

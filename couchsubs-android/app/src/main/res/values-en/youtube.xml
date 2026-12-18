@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="youtube_title">YouTube screen sharing</string>
+    <string name="youtube_instructions">Turn on captions and open the video full screen. Select the player app in the Android sharing dialog. Return to JARVIS to edit the subtitle area.</string>
+    <string name="youtube_android_required">YouTube screen sharing requires Android 14 or later.</string>
+    <string name="youtube_busy">Stop the current translation session before starting YouTube screen sharing.</string>
+    <string name="youtube_link">YouTube video link</string>
+    <string name="youtube_open_video">Open video</string>
+    <string name="youtube_player_unavailable">The selected player could not be opened. Select YouTube or Chrome.</string>
+    <string name="youtube_playback_access_body">JARVIS reads the selected player’s Android media state to pause dubbing when playback is paused or seeking. It does not read or store notification contents.</string>
+    <string name="youtube_playback_access">Allow playback status access</string>
+    <string name="youtube_notification">Enable the pause and stop notification</string>
+    <string name="youtube_voice_setup">Open dubbing settings to use professional voices. A paid session requires its own credit authorization.</string>
+    <string name="youtube_start">Start screen sharing</string>
+    <string name="youtube_permission_cancelled">Screen sharing permission was canceled.</string>
+    <string name="youtube_ended">Screen sharing ended. Grant Android permission again to restart.</string>
+    <string name="youtube_sharing">Reading YouTube subtitles</string>
+    <string name="youtube_waiting">Waiting for video and playback status from the selected player.</string>
+    <string name="youtube_paused">Dubbing paused. Edit the caption area or return to the player.</string>
+    <string name="youtube_crop">Drag the frame over the video captions. Keep player controls and ads outside the frame. Use the notification to pause dubbing during ads or navigation.</string>
+    <string name="youtube_resume">Resume dubbing</string>
+    <string name="youtube_pause">Pause dubbing</string>
+    <string name="youtube_controls">Manage YouTube session</string>
+</resources>
