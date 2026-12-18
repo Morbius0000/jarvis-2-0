@@ -127,8 +127,8 @@ jobs:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.JARVIS_ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.JARVIS_ANDROID_KEY_ALIAS }}
         run: |
-          if ! gradle assembleRelease -Pjarvis.allowNoBundledPacks=true -Pcouchsubs.abis=arm64-v8a -Pcouchsubs.patchChiaki=true -Pcouchsubs.requireTvPackages=true --no-daemon > "$RUNNER_TEMP/jarvis-gradle.log" 2>&1; then
-            details=$(grep -E '^e: |^CMake Error|^Execution failed for task' "$RUNNER_TEMP/jarvis-gradle.log" | tail -n 8 | paste -sd ' ' | cut -c1-1600)
+          if ! gradle assembleRelease --max-workers=2 -Pjarvis.allowNoBundledPacks=true -Pcouchsubs.abis=arm64-v8a -Pcouchsubs.patchChiaki=true -Pcouchsubs.requireTvPackages=true --no-daemon > "$RUNNER_TEMP/jarvis-gradle.log" 2>&1; then
+            details=$(grep -E '^e: |^CMake Error|^Execution failed for task|^Caused by:|^> |OutOfMemory|lintVital.*error' "$RUNNER_TEMP/jarvis-gradle.log" | tail -n 16 | paste -sd ' ' | cut -c1-1600)
             echo "::error::Release build failed. $details"
             exit 1
           fi
