@@ -67,6 +67,39 @@ jobs:
           umask 077
           printf '%s' "$KEYSTORE" | base64 --decode > "$RUNNER_TEMP/jarvis-release.jks"
           echo "ANDROID_KEYSTORE_FILE=$RUNNER_TEMP/jarvis-release.jks" >> "$GITHUB_ENV"
+      - name: Check the release key against the verified Alpha 9 APK
+        if: github.ref == 'refs/heads/feat/android-jarvis-alpha10'
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.JARVIS_ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.JARVIS_ANDROID_KEY_ALIAS }}
+        run: |
+          apksigner=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
+          reference="$RUNNER_TEMP/jarvis-alpha9/JARVIS-2.0.0-alpha.9-arm64.apk"
+          if [[ ! -f "$reference" ]]; then
+            echo "::error::Alpha 9 reference APK filename did not match the uploaded artifact."
+            exit 1
+          fi
+          if ! "$apksigner" verify --verbose --print-certs "$reference" > "$RUNNER_TEMP/alpha9-signature.txt" 2>&1; then
+            echo "::error::apksigner could not verify the Alpha 9 reference APK."
+            exit 1
+          fi
+          sed -nE '/source stamp/Id; s/^.*certificate SHA-256 digest:[[:space:]]*([[:xdigit:]]{64})[[:space:]]*$/\1/Ip' \
+            "$RUNNER_TEMP/alpha9-signature.txt" | tr '[:upper:]' '[:lower:]' | sort -u > "$RUNNER_TEMP/alpha9-fingerprints.txt"
+          if [[ ! -s "$RUNNER_TEMP/alpha9-fingerprints.txt" ]]; then
+            echo "::error::Alpha 9 signer SHA-256 digest was missing from apksigner output."
+            exit 1
+          fi
+          if ! keytool -exportcert -keystore "$ANDROID_KEYSTORE_FILE" -alias "$ANDROID_KEY_ALIAS" \
+            -storepass:env ANDROID_KEYSTORE_PASSWORD -file "$RUNNER_TEMP/jarvis-release-cert.der"; then
+            echo "::error::The configured signing certificate could not be read."
+            exit 1
+          fi
+          sha256sum "$RUNNER_TEMP/jarvis-release-cert.der" | cut -d ' ' -f 1 > "$RUNNER_TEMP/configured-fingerprint.txt"
+          if ! cmp -s "$RUNNER_TEMP/alpha9-fingerprints.txt" "$RUNNER_TEMP/configured-fingerprint.txt"; then
+            echo "::error::The configured JARVIS certificate differs from the verified Alpha 9 signer."
+            exit 1
+          fi
       - name: chiaki-ng ve gereken alt modüller
         run: |
           git submodule update --init --depth 1 third-party/chiaki-ng
@@ -107,13 +140,17 @@ jobs:
           APK: dist/JARVIS-2.0.0-alpha.10-arm64.apk
         run: |
           apksigner=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
-          "$apksigner" verify --verbose --print-certs "$APK" | tee "$RUNNER_TEMP/alpha10-signature.txt"
+          if ! "$apksigner" verify --verbose --print-certs "$APK" | tee "$RUNNER_TEMP/alpha10-signature.txt"; then
+            echo "::error::apksigner could not verify the signed Alpha 10 package."
+            exit 1
+          fi
           if [[ "$GITHUB_REF" == 'refs/heads/feat/android-jarvis-alpha10' ]]; then
-            "$apksigner" verify --print-certs "$RUNNER_TEMP/jarvis-alpha9/JARVIS-2.0.0-alpha.9-arm64.apk" > "$RUNNER_TEMP/alpha9-signature.txt"
-            digest_pattern='^Signer #[0-9]+ certificate SHA-256 digest:'
-            grep -E "$digest_pattern" "$RUNNER_TEMP/alpha9-signature.txt" > "$RUNNER_TEMP/alpha9-fingerprints.txt"
-            grep -E "$digest_pattern" "$RUNNER_TEMP/alpha10-signature.txt" > "$RUNNER_TEMP/alpha10-fingerprints.txt"
-            cmp "$RUNNER_TEMP/alpha9-fingerprints.txt" "$RUNNER_TEMP/alpha10-fingerprints.txt"
+            sed -nE '/source stamp/Id; s/^.*certificate SHA-256 digest:[[:space:]]*([[:xdigit:]]{64})[[:space:]]*$/\1/Ip' \
+              "$RUNNER_TEMP/alpha10-signature.txt" | tr '[:upper:]' '[:lower:]' | sort -u > "$RUNNER_TEMP/alpha10-fingerprints.txt"
+            if ! cmp -s "$RUNNER_TEMP/alpha9-fingerprints.txt" "$RUNNER_TEMP/alpha10-fingerprints.txt"; then
+              echo "::error::The signed Alpha 10 package did not report the Alpha 9 signer fingerprint."
+              exit 1
+            fi
           fi
       - name: Verify application ID, version and native ABI
         shell: bash
