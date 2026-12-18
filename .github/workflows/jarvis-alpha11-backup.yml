@@ -1,0 +1,40 @@
+name: Archive verified JARVIS Alpha 11 APK
+
+on:
+  push:
+    branches: [backup/android-jarvis-alpha11-artifacts]
+    paths: [.github/workflows/jarvis-alpha11-backup.yml]
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  archive:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50387633599
+          name: jarvis-android-arm64
+          path: archive/alpha11
+      - name: Verify original ARM64 APK and checksum
+        working-directory: archive/alpha11
+        shell: bash
+        run: |
+          apk=JARVIS-2.0.0-alpha.11-arm64.apk
+          test -f "$apk"
+          sha256sum --strict --check SHA256SUMS
+          apksigner=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
+          "$apksigner" verify --print-certs "$apk"
+          unzip -Z1 "$apk" | grep -Fx 'lib/arm64-v8a/libcouchsubs-jni.so'
+      - name: Preserve the original files in Git
+        shell: bash
+        run: |
+          git config user.name github-actions
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -f archive/alpha11/JARVIS-2.0.0-alpha.11-arm64.apk archive/alpha11/SHA256SUMS
+          git commit -m 'Archive original signed JARVIS Alpha 11 APK and checksum'
+          git push origin HEAD:refs/heads/backup/android-jarvis-alpha11-artifacts
