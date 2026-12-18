@@ -87,31 +87,56 @@ jobs:
           echo "COUCHSUBS_PYTHON=$RUNNER_TEMP/venv/bin/python3" >> "$GITHUB_ENV"
       - name: NDK ve CMake
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;27.0.12077973" "cmake;3.22.1" > /dev/null
-      - name: Derle
-        shell: bash
+      - name: Build signed ARM64 package
         working-directory: couchsubs-android
         env:
           GITHUB_TOKEN: ${{ github.token }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.JARVIS_ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.JARVIS_ANDROID_KEY_ALIAS }}
         run: |
-          gradle assembleRelease -Pjarvis.allowNoBundledPacks=true -Pcouchsubs.abis=arm64-v8a -Pcouchsubs.patchChiaki=true -Pcouchsubs.requireTvPackages=true --no-daemon
+          if ! gradle assembleRelease -Pjarvis.allowNoBundledPacks=true -Pcouchsubs.abis=arm64-v8a -Pcouchsubs.patchChiaki=true -Pcouchsubs.requireTvPackages=true --no-daemon > "$RUNNER_TEMP/jarvis-gradle.log" 2>&1; then
+            details=$(grep -E '^e: |^CMake Error|^Execution failed for task' "$RUNNER_TEMP/jarvis-gradle.log" | tail -n 8 | paste -sd ' ' | cut -c1-1600)
+            echo "::error::Release build failed. $details"
+            exit 1
+          fi
           mkdir -p ../dist
-          apk=../dist/JARVIS-2.0.0-alpha.10-arm64.apk
-          cp app/build/outputs/apk/release/*.apk "$apk"
-          unzip -Z1 "$apk" | grep -Fx 'lib/arm64-v8a/libcouchsubs-jni.so'
+          cp app/build/outputs/apk/release/*.apk ../dist/JARVIS-2.0.0-alpha.10-arm64.apk
+      - name: Verify package signature and compare the Alpha 9 certificate
+        shell: bash
+        env:
+          APK: dist/JARVIS-2.0.0-alpha.10-arm64.apk
+        run: |
           apksigner=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
-          "$apksigner" verify --verbose --print-certs "$apk" | tee "$RUNNER_TEMP/alpha10-signature.txt"
+          "$apksigner" verify --verbose --print-certs "$APK" | tee "$RUNNER_TEMP/alpha10-signature.txt"
           if [[ "$GITHUB_REF" == 'refs/heads/feat/android-jarvis-alpha10' ]]; then
             "$apksigner" verify --print-certs "$RUNNER_TEMP/jarvis-alpha9/JARVIS-2.0.0-alpha.9-arm64.apk" > "$RUNNER_TEMP/alpha9-signature.txt"
-            diff -u <(grep -E '^Signer #[0-9]+ certificate SHA-256 digest:' "$RUNNER_TEMP/alpha9-signature.txt") \
-                    <(grep -E '^Signer #[0-9]+ certificate SHA-256 digest:' "$RUNNER_TEMP/alpha10-signature.txt")
-            grep -q '^Signer #1 certificate SHA-256 digest:' "$RUNNER_TEMP/alpha10-signature.txt"
-            "$(dirname "$apksigner")/aapt" dump badging "$apk" > "$RUNNER_TEMP/alpha10-package.txt"
-            grep -F "name='io.jarvis.dubbing.v2' versionCode='10' versionName='2.0.0-alpha.10'" "$RUNNER_TEMP/alpha10-package.txt"
-            grep -Ex "native-code: 'arm64-v8a'[[:space:]]*" "$RUNNER_TEMP/alpha10-package.txt"
+            digest_pattern='^Signer #[0-9]+ certificate SHA-256 digest:'
+            grep -E "$digest_pattern" "$RUNNER_TEMP/alpha9-signature.txt" > "$RUNNER_TEMP/alpha9-fingerprints.txt"
+            grep -E "$digest_pattern" "$RUNNER_TEMP/alpha10-signature.txt" > "$RUNNER_TEMP/alpha10-fingerprints.txt"
+            cmp "$RUNNER_TEMP/alpha9-fingerprints.txt" "$RUNNER_TEMP/alpha10-fingerprints.txt"
           fi
-          (cd ../dist && sha256sum "$(basename "$apk")" > SHA256SUMS)
+      - name: Verify application ID, version and native ABI
+        shell: bash
+        env:
+          APK: dist/JARVIS-2.0.0-alpha.10-arm64.apk
+        run: |
+          unzip -Z1 "$APK" > "$RUNNER_TEMP/jarvis-apk-entries.txt"
+          native_abis=$(awk -F/ '$1 == "lib" && NF >= 3 && $3 != "" {print $2}' "$RUNNER_TEMP/jarvis-apk-entries.txt" | sort -u)
+          if ! grep -Fxq 'lib/arm64-v8a/libcouchsubs-jni.so' "$RUNNER_TEMP/jarvis-apk-entries.txt" || [[ "$native_abis" != arm64-v8a ]]; then
+            echo "::error::The APK does not contain the expected ARM64-only native libraries."
+            exit 1
+          fi
+          if [[ "$GITHUB_REF" == 'refs/heads/feat/android-jarvis-alpha10' ]]; then
+            analyzer="$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer"
+            app_id=$("$analyzer" manifest application-id "$APK")
+            version_code=$("$analyzer" manifest version-code "$APK")
+            version_name=$("$analyzer" manifest version-name "$APK")
+            if [[ "$app_id" != io.jarvis.dubbing.v2 || "$version_code" != 10 || "$version_name" != 2.0.0-alpha.10 ]]; then
+              echo "::error::Unexpected package metadata: $app_id $version_code $version_name"
+              exit 1
+            fi
+          fi
+          (cd dist && sha256sum JARVIS-2.0.0-alpha.10-arm64.apk > SHA256SUMS)
       - name: Remove signing file
         if: always()
         run: rm -f "$RUNNER_TEMP/jarvis-release.jks"
