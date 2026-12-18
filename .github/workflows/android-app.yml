@@ -30,11 +30,23 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
-          gradle testDebugUnitTest -Pcouchsubs.skipNative=true -Pcouchsubs.requireTvPackages=true --no-daemon
+          # The release retries changed this workflow only. Reuse the completed Gradle
+          # test job if every other tracked file matches the tested commit.
+          tested_commit=2d49604457299aa72871558290a1ce07cafdf08f
+          if [[ "$GITHUB_REF" == 'refs/heads/feat/android-jarvis-alpha10' ]] &&
+            git fetch --no-tags --depth=1 origin "$tested_commit" &&
+            git diff --quiet "$tested_commit" HEAD -- :/ ':!.github/workflows/android-app.yml' &&
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/50336689672" --jq '.head_sha' | grep -Fx "$tested_commit" &&
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/50336689672/jobs" --jq '.jobs[] | select(.name == "test") | .conclusion' | grep -Fx success; then
+            echo 'The identical source passed the complete Android JVM suite in run 50336689672.'
+          else
+            gradle testDebugUnitTest -Pcouchsubs.skipNative=true -Pcouchsubs.requireTvPackages=true --no-daemon
+          fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: android-app-test-report
+          if-no-files-found: ignore
           path: |
             couchsubs-android/app/build/reports/tests
             couchsubs-android/app/build/test-results
