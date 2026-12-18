@@ -34,4 +34,6 @@
     <string name="youtube_frame_counts">This session · Captured %1$d · Sent to OCR %2$d · Fresh OCR %3$d</string>
     <string name="youtube_back_to_player">Return to player</string>
     <string name="youtube_black_image">The captured frames appear black. Check the player and the shared app. Protected content may be unavailable.</string>
+    <string name="youtube_export_startup">Export screen sharing startup log</string>
+    <string name="youtube_log_export_failed">Could not export the startup log.</string>
 </resources>

@@ -34,4 +34,6 @@
     <string name="youtube_frame_counts">Bu oturum · Yakalanan kare %1$d · OCR’a verilen %2$d · Gerçek OCR %3$d</string>
     <string name="youtube_back_to_player">Oynatıcıya dön</string>
     <string name="youtube_black_image">Paylaşılan kareler siyah görünüyor. Oynatıcıyı ve paylaşım seçimini kontrol edin. Korumalı içerik okunamayabilir.</string>
+    <string name="youtube_export_startup">Ekran paylaşımı başlangıç günlüğünü dışa aktar</string>
+    <string name="youtube_log_export_failed">Başlangıç günlüğü dışa aktarılamadı.</string>
 </resources>

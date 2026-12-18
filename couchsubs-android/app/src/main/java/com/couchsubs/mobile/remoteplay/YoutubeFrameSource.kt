@@ -45,6 +45,7 @@ internal class YoutubeFrameSource(
     private val onPreview: (VideoFrame) -> Unit,
     private val onInterrupted: () -> Unit,
     private val onStatus: (Status) -> Unit,
+    private val onStarted: () -> Unit,
     private val onTitle: (String?) -> Unit,
     private val onEnded: (Failure) -> Unit,
     private val sampleInterval: () -> Long,
@@ -53,11 +54,13 @@ internal class YoutubeFrameSource(
         WAITING, NO_IMAGES, INVALID_IMAGE, HIDDEN, JARVIS_VISIBLE, PAUSED,
         READING(true), READING_WITHOUT_PLAYBACK(true), BLACK_IMAGE(true),
     }
-    enum class Failure { REVOKED, PROJECTION, DISPLAY, RESIZE, DELIVERY }
+    enum class Failure { REVOKED, PROJECTION, DISPLAY, RESIZE, DELIVERY, CALLBACK }
 
     private val thread = HandlerThread("JARVIS screen capture").apply { start() }
     private val handler = Handler(thread.looper)
+    private val handlerForService = Handler(android.os.Looper.getMainLooper())
     private val closed = AtomicBoolean()
+    private val started = AtomicBoolean()
     private val count = AtomicLong()
     private val playback = YoutubePlaybackGate()
     private var projection: MediaProjection? = null
@@ -80,69 +83,83 @@ internal class YoutubeFrameSource(
     override val framesReceived: Long get() = count.get()
 
     private val callback = object : MediaProjection.Callback() {
-        override fun onStop() = endFromSystem(Failure.REVOKED)
+        override fun onStop() {
+            if (closed.get()) return
+            YoutubeStartupLog.record(context, YoutubeStartupLog.Stage.REVOKED)
+            endFromSystem(Failure.REVOKED)
+        }
+
         override fun onCapturedContentResize(width: Int, height: Int) {
-            if (closed.get() || width <= 0 || height <= 0) return
-            val (w, h) = YoutubeCaptureSize.fit(width, height)
-            if (reader?.let { it.width == w && it.height == h } == true) return
-            interrupt()
-            runCatching { resize(w, h) }.onFailure { fail(Failure.RESIZE, it) }
+            captureCallback(YoutubeStartupLog.Stage.RESIZE, Failure.RESIZE) {
+                if (width <= 0 || height <= 0) return@captureCallback
+                val (w, h) = YoutubeCaptureSize.fit(width, height)
+                if (reader?.let { it.width == w && it.height == h } == true) return@captureCallback
+                interrupt()
+                resize(w, h)
+            }
         }
 
         override fun onCapturedContentVisibilityChanged(isVisible: Boolean) {
-            visible = isVisible
-            if (!isVisible) interrupt()
-            else visibleSince = SystemClock.elapsedRealtime()
-            pollPlayback(force = true)
+            captureCallback(YoutubeStartupLog.Stage.VISIBILITY) {
+                visible = isVisible
+                if (!isVisible) interrupt()
+                else visibleSince = SystemClock.elapsedRealtime()
+                pollPlayback(force = true)
+            }
         }
     }
 
     // Check even when no new image is delivered (paused streaming, app switch, or display off).
     private val playbackMonitor = object : Runnable {
         override fun run() {
-            if (closed.get()) return
-            pollPlayback()
-            handler.postDelayed(this, 250)
+            captureCallback(YoutubeStartupLog.Stage.PLAYBACK) {
+                pollPlayback()
+                handler.postDelayed(this, 250)
+            }
         }
     }
 
     override fun start() {
+        if (!started.compareAndSet(false, true)) return
         handler.post {
-            if (closed.get()) return@post
-            if (Build.VERSION.SDK_INT < 34) {
-                endFromSystem(Failure.PROJECTION)
-                return@post
-            }
-            var failure = Failure.PROJECTION
-            runCatching {
+            captureCallback(YoutubeStartupLog.Stage.PROJECTION, Failure.PROJECTION) {
+                check(Build.VERSION.SDK_INT >= 34)
+                YoutubeStartupLog.record(context, YoutubeStartupLog.Stage.PROJECTION)
                 val media = context.getSystemService(MediaProjectionManager::class.java)
                     .getMediaProjection(resultCode, consent) ?: error("MediaProjection consent unavailable")
                 projection = media
                 media.registerCallback(callback, handler)
-                failure = Failure.DISPLAY
-                val bounds = context.getSystemService(WindowManager::class.java).maximumWindowMetrics.bounds
-                val (w, h) = YoutubeCaptureSize.fit(bounds.width(), bounds.height())
-                val source = imageReader(w, h).also { reader = it }
-                display = media.createVirtualDisplay("JARVIS YouTube", w, h, density(),
-                    DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, source.surface, null, handler)
-                    ?: error("Virtual display unavailable")
-                visibleSince = SystemClock.elapsedRealtime()
-                handler.post(playbackMonitor)
-            }.onFailure { fail(failure, it) }
+                captureCallback(YoutubeStartupLog.Stage.DISPLAY, Failure.DISPLAY) {
+                    YoutubeStartupLog.record(context, YoutubeStartupLog.Stage.DISPLAY)
+                    val bounds = context.getSystemService(WindowManager::class.java).maximumWindowMetrics.bounds
+                    val (w, h) = YoutubeCaptureSize.fit(bounds.width(), bounds.height())
+                    val source = imageReader(w, h).also { reader = it }
+                    display = media.createVirtualDisplay("JARVIS YouTube", w, h, density(),
+                        DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, source.surface, null, handler)
+                        ?: error("Virtual display unavailable")
+                    visibleSince = SystemClock.elapsedRealtime()
+                    YoutubeStartupLog.record(context, YoutubeStartupLog.Stage.DISPLAY_READY)
+                    onStarted()
+                    handler.post(playbackMonitor)
+                }
+            }
         }
     }
 
     fun setPaused(paused: Boolean) {
         userPaused = paused
-        handler.post { if (!closed.get()) pollPlayback(force = true) }
+        handler.post {
+            captureCallback(YoutubeStartupLog.Stage.PLAYBACK) { pollPlayback(force = true) }
+        }
     }
 
     fun setJarvisVisible(isVisible: Boolean) {
         jarvisVisible = isVisible
         handler.post {
-            if (closed.get()) return@post
-            if (!isVisible) visibleSince = SystemClock.elapsedRealtime()
-            pollPlayback(force = true)
+            captureCallback(YoutubeStartupLog.Stage.VISIBILITY) {
+                if (!isVisible) visibleSince = SystemClock.elapsedRealtime()
+                pollPlayback(force = true)
+            }
         }
     }
 
@@ -150,7 +167,9 @@ internal class YoutubeFrameSource(
 
     private fun imageReader(w: Int, h: Int) =
         ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 2).apply {
-            setOnImageAvailableListener(::onImage, handler)
+            setOnImageAvailableListener({ source ->
+                captureCallback(YoutubeStartupLog.Stage.IMAGE, Failure.DELIVERY) { onImage(source) }
+            }, handler)
         }
 
     private fun resize(w: Int, h: Int) {
@@ -242,7 +261,7 @@ internal class YoutubeFrameSource(
             return
         } ?: return
         image.use {
-            count.incrementAndGet()
+            if (count.incrementAndGet() == 1L) YoutubeStartupLog.record(context, YoutubeStartupLog.Stage.FIRST_IMAGE)
             val now = SystemClock.elapsedRealtime()
             lastImage = now
             if (!visible || jarvisVisible) return
@@ -275,7 +294,7 @@ internal class YoutubeFrameSource(
                     onFrame(frame)
                 }
             } catch (error: RuntimeException) {
-                fail(Failure.DELIVERY, error)
+                fail(Failure.DELIVERY, YoutubeStartupLog.Stage.DELIVERY, error)
             }
         }
     }
@@ -289,15 +308,29 @@ internal class YoutubeFrameSource(
         return VideoFrame(buffer, w, h, w, source = "YouTube")
     }
 
-    private fun fail(stage: Failure, error: Throwable) {
+    private inline fun captureCallback(stage: YoutubeStartupLog.Stage, failure: Failure = Failure.CALLBACK,
+                                       block: () -> Unit) {
+        if (closed.get()) return
+        try {
+            block()
+        } catch (error: RuntimeException) {
+            fail(failure, stage, error)
+        }
+    }
+
+    private fun fail(failure: Failure, stage: YoutubeStartupLog.Stage, error: RuntimeException) {
         android.util.Log.w(TAG, "Capture failed at $stage (${error.javaClass.simpleName})")
-        endFromSystem(stage)
+        YoutubeStartupLog.record(context, stage, error)
+        endFromSystem(failure)
     }
 
     private fun endFromSystem(stage: Failure) {
         if (!closed.compareAndSet(false, true)) return
-        release()
-        onEnded(stage)
+        try {
+            release()
+        } finally {
+            handlerForService.post { onEnded(stage) }
+        }
     }
 
     private companion object {
@@ -311,7 +344,7 @@ internal class YoutubeFrameSource(
 
     private fun release() {
         handler.removeCallbacksAndMessages(null)
-        runCatching { display?.release() }
+        runCatching { display?.release() }.onFailure { YoutubeStartupLog.record(context, YoutubeStartupLog.Stage.CLEANUP, it) }
         display = null
         runCatching { reader?.close() }
         reader = null

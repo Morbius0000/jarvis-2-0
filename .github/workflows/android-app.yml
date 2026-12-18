@@ -3,7 +3,7 @@ name: android-app
 
 on:
   push:
-    branches: ["feat/android-jarvis-alpha12"]
+    branches: ["feat/android-jarvis-alpha13"]
     # tv-webos ve tv-tizen: telefondan kurulum için uygulamaya gömülen Samsung paketi bunlardan derlenir.
     paths: ["couchsubs-android/**", "design/yeni-arayuz/**", "core/Sources/CouchSubsCore/Resources/**", "scripts/fetch-packs.py", "tv-webos/**", "tv-tizen/**", ".github/workflows/android-app.yml"]
   workflow_dispatch:
@@ -46,19 +46,81 @@ jobs:
             couchsubs-android/app/build/reports/tests
             couchsubs-android/app/build/test-results
 
+  capture-start-android14:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.11.1
+          cache-disabled: true
+      - name: Install Android 14 emulator
+        run: |
+          test -e /dev/kvm || { echo "::error::This runner has no KVM device for the Android emulator."; exit 1; }
+          sudo chown "$(id -u):$(id -g)" /dev/kvm
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "emulator" "system-images;android-34;google_apis;x86_64"
+          echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd --name jarvis-api34 \
+            --package 'system-images;android-34;google_apis;x86_64' --device pixel_7 --force
+      - name: Build emulator app and startup instrumentation
+        working-directory: couchsubs-android
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          if ! gradle assembleDebug assembleDebugAndroidTest --max-workers=2 --no-daemon \
+            -Pcouchsubs.skipNative=true -Pcouchsubs.abis=x86_64 -Pjarvis.allowNoBundledPacks=true \
+            > "$RUNNER_TEMP/jarvis-emulator-build.log" 2>&1; then
+            details=$(grep -E '^e: |^Execution failed|^> |^Caused by:' "$RUNNER_TEMP/jarvis-emulator-build.log" | tail -n 15 | paste -sd ' ' | cut -c1-1600)
+            echo "::error::Emulator build failed. $details"
+            exit 1
+          fi
+      - name: Exercise actual Android consent and foreground capture
+        working-directory: couchsubs-android
+        shell: bash
+        run: |
+          "$ANDROID_HOME/emulator/emulator" -avd jarvis-api34 -no-window -no-audio -no-boot-anim \
+            -no-snapshot -gpu swiftshader_indirect > "$RUNNER_TEMP/jarvis-emulator.log" 2>&1 &
+          timeout 300 adb wait-for-device
+          timeout 300 bash -c 'until [[ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = 1 ]]; do sleep 2; done'
+          adb shell input keyevent KEYCODE_WAKEUP
+          adb shell wm dismiss-keyguard
+          adb install app/build/outputs/apk/debug/app-debug.apk
+          adb install app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          timeout 150 adb shell am instrument -w io.jarvis.dubbing.v2.test/com.couchsubs.mobile.service.YoutubeStartupSmoke | tee "$RUNNER_TEMP/jarvis-instrumentation.log"
+          if ! grep -Fq 'PASS: Android 14 consent denial' "$RUNNER_TEMP/jarvis-instrumentation.log"; then
+            details=$(grep -E 'FAIL:|INSTRUMENTATION_FAILED|shortMsg=' "$RUNNER_TEMP/jarvis-instrumentation.log" | tail -n 4 | paste -sd ' ' | cut -c1-1500)
+            echo "::error::Screen sharing startup test failed. $details"
+            exit 1
+          fi
+      - name: Collect emulator startup diagnostics
+        if: always()
+        run: adb logcat -d -s AndroidRuntime YoutubeFrameSource CouchSubsService > "$RUNNER_TEMP/jarvis-emulator-logcat.txt" || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: jarvis-android14-capture-test
+          path: |
+            ${{ runner.temp }}/jarvis-*.log
+            ${{ runner.temp }}/jarvis-emulator-logcat.txt
+          if-no-files-found: ignore
+
   apk:
-    if: github.ref == 'refs/heads/feat/android-jarvis-alpha12'
-    needs: test
+    if: github.ref == 'refs/heads/feat/android-jarvis-alpha13'
+    needs: [test, capture-start-android14]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Check out the archived Alpha 11 APK
-        if: github.ref == 'refs/heads/feat/android-jarvis-alpha12'
+      - name: Check out the archived Alpha 12 APK
+        if: github.ref == 'refs/heads/feat/android-jarvis-alpha13'
         uses: actions/checkout@v4
         with:
-          ref: 5399361ee2b58ccee00dee66bbcf83d198a60dc8
-          path: alpha11-backup
-          sparse-checkout: archive/alpha11
+          ref: daf0bf9fa45c8a2abe125f6a6fcaead887c2d5f9
+          path: alpha12-backup
+          sparse-checkout: archive/alpha12
       - name: JARVIS release signing
         env:
           KEYSTORE: ${{ secrets.JARVIS_ANDROID_KEYSTORE_BASE64 }}
@@ -73,28 +135,28 @@ jobs:
           umask 077
           printf '%s' "$KEYSTORE" | base64 --decode > "$RUNNER_TEMP/jarvis-release.jks"
           echo "ANDROID_KEYSTORE_FILE=$RUNNER_TEMP/jarvis-release.jks" >> "$GITHUB_ENV"
-      - name: Check the release key against the verified Alpha 11 APK
-        if: github.ref == 'refs/heads/feat/android-jarvis-alpha12'
+      - name: Check the release key against the verified Alpha 12 APK
+        if: github.ref == 'refs/heads/feat/android-jarvis-alpha13'
         shell: bash
         env:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.JARVIS_ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.JARVIS_ANDROID_KEY_ALIAS }}
         run: |
           apksigner=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
-          (cd alpha11-backup/archive/alpha11 && sha256sum --strict --check SHA256SUMS)
-          reference=alpha11-backup/archive/alpha11/JARVIS-2.0.0-alpha.11-arm64.apk
+          (cd alpha12-backup/archive/alpha12 && sha256sum --strict --check SHA256SUMS)
+          reference=alpha12-backup/archive/alpha12/JARVIS-2.0.0-alpha.12-arm64.apk
           if [[ ! -f "$reference" ]]; then
-            echo "::error::Alpha 11 reference APK filename did not match the uploaded artifact."
+            echo "::error::Alpha 12 reference APK filename did not match the uploaded artifact."
             exit 1
           fi
-          if ! "$apksigner" verify --verbose --print-certs "$reference" > "$RUNNER_TEMP/alpha11-reference-signature.txt" 2>&1; then
-            echo "::error::apksigner could not verify the Alpha 11 reference APK."
+          if ! "$apksigner" verify --verbose --print-certs "$reference" > "$RUNNER_TEMP/alpha12-reference-signature.txt" 2>&1; then
+            echo "::error::apksigner could not verify the Alpha 12 reference APK."
             exit 1
           fi
           sed -nE '/source stamp/Id; s/^.*certificate SHA-256 digest:[[:space:]]*([[:xdigit:]]{64})[[:space:]]*$/\1/Ip' \
-            "$RUNNER_TEMP/alpha11-reference-signature.txt" | tr '[:upper:]' '[:lower:]' | sort -u > "$RUNNER_TEMP/alpha11-reference-fingerprints.txt"
-          if [[ ! -s "$RUNNER_TEMP/alpha11-reference-fingerprints.txt" ]]; then
-            echo "::error::Alpha 11 signer SHA-256 digest was missing from apksigner output."
+            "$RUNNER_TEMP/alpha12-reference-signature.txt" | tr '[:upper:]' '[:lower:]' | sort -u > "$RUNNER_TEMP/alpha12-reference-fingerprints.txt"
+          if [[ ! -s "$RUNNER_TEMP/alpha12-reference-fingerprints.txt" ]]; then
+            echo "::error::Alpha 12 signer SHA-256 digest was missing from apksigner output."
             exit 1
           fi
           if ! keytool -exportcert -keystore "$ANDROID_KEYSTORE_FILE" -alias "$ANDROID_KEY_ALIAS" \
@@ -103,8 +165,8 @@ jobs:
             exit 1
           fi
           sha256sum "$RUNNER_TEMP/jarvis-release-cert.der" | cut -d ' ' -f 1 > "$RUNNER_TEMP/configured-fingerprint.txt"
-          if ! cmp -s "$RUNNER_TEMP/alpha11-reference-fingerprints.txt" "$RUNNER_TEMP/configured-fingerprint.txt"; then
-            echo "::error::The configured JARVIS certificate differs from the verified Alpha 11 signer."
+          if ! cmp -s "$RUNNER_TEMP/alpha12-reference-fingerprints.txt" "$RUNNER_TEMP/configured-fingerprint.txt"; then
+            echo "::error::The configured JARVIS certificate differs from the verified Alpha 12 signer."
             exit 1
           fi
       - name: chiaki-ng ve gereken alt modüller
@@ -140,29 +202,29 @@ jobs:
             exit 1
           fi
           mkdir -p ../dist
-          cp app/build/outputs/apk/release/*.apk ../dist/JARVIS-2.0.0-alpha.12-arm64.apk
-      - name: Verify package signature and compare the Alpha 11 certificate
+          cp app/build/outputs/apk/release/*.apk ../dist/JARVIS-2.0.0-alpha.13-arm64.apk
+      - name: Verify package signature and compare the Alpha 12 certificate
         shell: bash
         env:
-          APK: dist/JARVIS-2.0.0-alpha.12-arm64.apk
+          APK: dist/JARVIS-2.0.0-alpha.13-arm64.apk
         run: |
           apksigner=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
-          if ! "$apksigner" verify --verbose --print-certs "$APK" | tee "$RUNNER_TEMP/alpha12-signature.txt"; then
-            echo "::error::apksigner could not verify the signed Alpha 12 package."
+          if ! "$apksigner" verify --verbose --print-certs "$APK" | tee "$RUNNER_TEMP/alpha13-signature.txt"; then
+            echo "::error::apksigner could not verify the signed Alpha 13 package."
             exit 1
           fi
-          if [[ "$GITHUB_REF" == 'refs/heads/feat/android-jarvis-alpha12' ]]; then
+          if [[ "$GITHUB_REF" == 'refs/heads/feat/android-jarvis-alpha13' ]]; then
             sed -nE '/source stamp/Id; s/^.*certificate SHA-256 digest:[[:space:]]*([[:xdigit:]]{64})[[:space:]]*$/\1/Ip' \
-              "$RUNNER_TEMP/alpha12-signature.txt" | tr '[:upper:]' '[:lower:]' | sort -u > "$RUNNER_TEMP/alpha12-fingerprints.txt"
-            if ! cmp -s "$RUNNER_TEMP/alpha11-reference-fingerprints.txt" "$RUNNER_TEMP/alpha12-fingerprints.txt"; then
-              echo "::error::The signed Alpha 12 package did not report the Alpha 11 signer fingerprint."
+              "$RUNNER_TEMP/alpha13-signature.txt" | tr '[:upper:]' '[:lower:]' | sort -u > "$RUNNER_TEMP/alpha13-fingerprints.txt"
+            if ! cmp -s "$RUNNER_TEMP/alpha12-reference-fingerprints.txt" "$RUNNER_TEMP/alpha13-fingerprints.txt"; then
+              echo "::error::The signed Alpha 13 package did not report the Alpha 12 signer fingerprint."
               exit 1
             fi
           fi
       - name: Verify application ID, version and native ABI
         shell: bash
         env:
-          APK: dist/JARVIS-2.0.0-alpha.12-arm64.apk
+          APK: dist/JARVIS-2.0.0-alpha.13-arm64.apk
         run: |
           unzip -Z1 "$APK" > "$RUNNER_TEMP/jarvis-apk-entries.txt"
           native_abis=$(awk -F/ '$1 == "lib" && NF >= 3 && $3 != "" {print $2}' "$RUNNER_TEMP/jarvis-apk-entries.txt" | sort -u)
@@ -170,17 +232,17 @@ jobs:
             echo "::error::The APK does not contain the expected ARM64-only native libraries."
             exit 1
           fi
-          if [[ "$GITHUB_REF" == 'refs/heads/feat/android-jarvis-alpha12' ]]; then
+          if [[ "$GITHUB_REF" == 'refs/heads/feat/android-jarvis-alpha13' ]]; then
             analyzer="$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer"
             app_id=$("$analyzer" manifest application-id "$APK")
             version_code=$("$analyzer" manifest version-code "$APK")
             version_name=$("$analyzer" manifest version-name "$APK")
-            if [[ "$app_id" != io.jarvis.dubbing.v2 || "$version_code" != 12 || "$version_name" != 2.0.0-alpha.12 ]]; then
+            if [[ "$app_id" != io.jarvis.dubbing.v2 || "$version_code" != 13 || "$version_name" != 2.0.0-alpha.13 ]]; then
               echo "::error::Unexpected package metadata: $app_id $version_code $version_name"
               exit 1
             fi
           fi
-          (cd dist && sha256sum JARVIS-2.0.0-alpha.12-arm64.apk > SHA256SUMS)
+          (cd dist && sha256sum JARVIS-2.0.0-alpha.13-arm64.apk > SHA256SUMS)
       - name: Remove signing file
         if: always()
         run: rm -f "$RUNNER_TEMP/jarvis-release.jks"
