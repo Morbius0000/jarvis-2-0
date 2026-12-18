@@ -12,7 +12,7 @@ internal class RapidFrameBuffer<T>(
     private val sampleMs: Long = 50,
     private val identical: (T, T) -> Boolean,
 ) {
-    data class Sample<T>(val capturedAt: Long, val value: T)
+    data class Sample<T>(val capturedAt: Long, val value: T, val lastSeenAt: Long = capturedAt)
     data class Offer(val stored: Boolean, val dropped: Int)
     data class Take<T>(val sample: Sample<T>?, val dropped: Int)
     private val queue = ArrayDeque<Sample<T>>()
@@ -34,7 +34,7 @@ internal class RapidFrameBuffer<T>(
             clear()
             key = newKey
         }
-        while (queue.firstOrNull()?.let { now - it.capturedAt >= maxAgeMs } == true) {
+        while (queue.firstOrNull()?.let { now - it.lastSeenAt >= maxAgeMs } == true) {
             queue.removeFirst()
             dropped++
         }
@@ -46,8 +46,13 @@ internal class RapidFrameBuffer<T>(
         if (lastSample?.let { now - it < sampleMs } == true) return Offer(false, dropped)
         lastSample = now
         val frame = copy() ?: return Offer(false, dropped)
-        // Only byte-identical snapshots may be coalesced. Keep the first timestamp.
-        if (queue.lastOrNull()?.let { identical(it.value, frame) } == true) return Offer(false, dropped)
+        // Repeated pixels keep their initial timestamp, but remain eligible while still visible.
+        val previous = queue.lastOrNull()
+        if (previous != null && identical(previous.value, frame)) {
+            queue.removeLast()
+            queue.addLast(previous.copy(value = frame, lastSeenAt = now))
+            return Offer(false, dropped)
+        }
         if (queue.size == capacity) { queue.removeFirst(); dropped++ }
         queue.addLast(Sample(now, frame))
         return Offer(true, dropped)
@@ -57,6 +62,4 @@ internal class RapidFrameBuffer<T>(
         val dropped = prepare(newKey, now)
         return Take(queue.removeFirstOrNull(), dropped)
     }
-
-    @Synchronized fun hasPending() = queue.isNotEmpty()
 }

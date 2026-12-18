@@ -66,7 +66,8 @@ class SubtitleReader(language: String = "en") : AutoCloseable {
          * tutuyorsa dizileri yeniden kullanılır (artık kullanılmayan önceki kopya; bütün kare kopyası her turda yeni ~4 MB
          * ayırmasın).
          */
-        fun copyRegion(frame: VideoFrame, region: CropRegion, reuse: RegionPixels? = null): RegionPixels? {
+        fun copyRegion(frame: VideoFrame, region: CropRegion, reuse: RegionPixels? = null,
+                       maxPixels: Int = Int.MAX_VALUE): RegionPixels? {
             val frameWidth = frame.width
             val frameHeight = frame.height
             if (frameWidth <= 0 || frameHeight <= 0 || frame.rowStride < frameWidth) return null
@@ -74,7 +75,7 @@ class SubtitleReader(language: String = "en") : AutoCloseable {
             val top = (region.top * frameHeight).toInt().coerceIn(0, frameHeight) and 1.inv()
             val width = ((region.right - region.left) * frameWidth).toInt().coerceAtMost(frameWidth - left) and 1.inv()
             val height = ((region.bottom - region.top) * frameHeight).toInt().coerceAtMost(frameHeight - top) and 1.inv()
-            if (width < 16 || height < 16) return null
+            if (width < 16 || height < 16 || width.toLong() * height > maxPixels) return null
             // Yerel taraf arabelleği her karede yeniden yazar: konum ve sınır başkasının işini bozmasın diye kopya.
             val buffer = frame.buffer.duplicate()
             val rowStride = frame.rowStride

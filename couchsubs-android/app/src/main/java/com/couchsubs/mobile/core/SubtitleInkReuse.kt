@@ -8,7 +8,7 @@ package com.couchsubs.mobile.core
  * savings. The ML Kit input uses neutral chroma.
  */
 internal object SubtitleFrameIdentity {
-    const val MAX_PIXELS = 450_000
+    const val MAX_PIXELS = 600_000 // Fits the default 1080p subtitle region.
     fun of(luma: ByteArray, width: Int, height: Int): ByteArray? {
         val size = width.toLong() * height
         if (width < 16 || height < 16 || size > MAX_PIXELS || size > luma.size) return null

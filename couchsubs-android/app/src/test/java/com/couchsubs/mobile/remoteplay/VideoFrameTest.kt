@@ -63,6 +63,18 @@ class VideoFrameTest {
         assertFalse(other.nv21 === first.nv21)
     }
 
+    @Test fun default1080pRegionFitsRapidPixelBudget() {
+        val width = 1920
+        val height = 1080
+        val frame = VideoFrame(ByteBuffer.allocateDirect(width * height), width, height, width)
+        val cap = com.couchsubs.mobile.core.SubtitleFrameIdentity.MAX_PIXELS
+        val pixels = SubtitleReader.copyRegion(frame, CropRegion(), maxPixels = cap)!!
+        assertEquals(1382, pixels.width)
+        assertEquals(378, pixels.height)
+        assertNotNull(com.couchsubs.mobile.core.SubtitleFrameIdentity.of(pixels.nv21, pixels.width, pixels.height))
+        assertNull(SubtitleReader.copyRegion(frame, CropRegion(0.0, 1.0, 0.0, 1.0), maxPixels = cap))
+    }
+
     @Test fun rejectsStrideBelowWidth() {
         assertNull(SubtitleReader.copyRegion(VideoFrame(ByteBuffer.allocateDirect(4096), 64, 48, 32), CropRegion()))
     }

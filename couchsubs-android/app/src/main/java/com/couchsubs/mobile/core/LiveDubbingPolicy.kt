@@ -6,6 +6,7 @@ object LiveDubbingPolicy {
     const val PREPARATION_CAPACITY = 24
     const val PLAYBACK_CAPACITY = 3
     const val MAX_UNSUBMITTED_AGE_MS = 20_000L
+    const val MAX_PLAYBACK_AGE_MS = 25_000L
 
     fun expired(ageMs: Long): Boolean = ageMs >= MAX_UNSUBMITTED_AGE_MS
 

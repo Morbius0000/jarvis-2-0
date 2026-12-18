@@ -1073,7 +1073,13 @@ class TranslationService : Service() {
             echoPaused = { detector.menu }
             // Yarım ya da bozuk okuma hemen çevrilmez; aynı satırın en iyi okuması çevrilir (Windows ve iPhone ile aynı).
             holdReadings = true
-            rapidDubbingQueue = { settings.dubbingEnabled && settings.professionalDubbing && settings.rapidDialogueCapture }
+            liveSpeechEnabled = { settings.dubbingEnabled && settings.professionalDubbing }
+            onLiveSpeech = { lines, capturedAt ->
+                Services.dubber.apply {
+                    liveStats.pair()
+                    server = this@TranslationService.server
+                }.speak(lines, settings.dubbingCast, settings.dubbingOutput, capturedAt)
+            }
             onDubbingTranslationDrop = { count -> Services.dubber.liveStats.translationDrop(count) }
             // "Yalnızca Oyun Paketi" (#1431): paketler bu oturumda açıksa ve ayar açıksa; deneme modunda kapalı (Mac ile aynı).
             packOnly = { !settings.nativeTurkishDubbing && packTitles != null && settings.usesPackOnlySubtitles }
@@ -1119,14 +1125,14 @@ class TranslationService : Service() {
                 LiveState.shown(pair, pair.packId?.let { packTitles?.get(it) ?: it })
                 // Türkçe dublaj (iPhone ve masaüstüyle aynı): yeni altyazının cümleleri telefonun Türkçe sesiyle okunur. Aslıyla
                 // gösterilen ünlem ("Hey!", #1576) seslendirilmez (iPhone ve masaüstünde de konuşma gitmez).
-                if (settings.dubbingEnabled && pair.origin != SubtitlePipeline.ORIGINAL) {
+                if (settings.dubbingEnabled && !settings.professionalDubbing &&
+                    !pair.displayOnly && pair.origin != SubtitlePipeline.ORIGINAL) {
                     val lines = if (pair.origin == SubtitlePipeline.NATIVE_TURKISH) {
                         com.couchsubs.mobile.core.SpokenLine.nativeTurkish(pair.source)
                     } else {
                         com.couchsubs.mobile.core.SpokenLine.of(pair.source, pair.translation)
                     }
                     Services.dubber.apply {
-                        if (settings.professionalDubbing) liveStats.pair()
                         server = this@TranslationService.server
                         onCastChanged = { json -> settings.dubbingCast = json }
                     }.speak(lines, settings.dubbingCast, settings.dubbingOutput)
@@ -1286,12 +1292,11 @@ class TranslationService : Service() {
             val captureClock = com.couchsubs.mobile.core.monotonicClock()
             val recallKey = listOf(sourceGeneration, area, frame.width, frame.height, reader, settings.sourceLanguage)
             if (!recall) rapidFrames.clear()
-            else if (reading.get() || !due || rapidFrames.hasPending()) {
+            else if (reading.get() || !due) {
                 val offered = rapidFrames.offer(recallKey, captureClock) {
                     // Cap memory before allocation; copy only ROI (decoder reuses its buffer).
-                    val estimated = (area.right - area.left) * frame.width * (area.bottom - area.top) * frame.height
-                    if (estimated > 450_000 || estimated <= 0) null
-                    else SubtitleReader.copyRegion(frame, area)
+                    SubtitleReader.copyRegion(frame, area,
+                        maxPixels = com.couchsubs.mobile.core.SubtitleFrameIdentity.MAX_PIXELS)
                 }
                 Services.dubber.liveStats.bufferOffer(offered.stored, offered.dropped)
             }

@@ -3,10 +3,14 @@ name: android-app
 
 on:
   push:
-    branches: ["feat/android-jarvis-baseline", "feat/android-jarvis-streaming", "feat/android-jarvis-alpha4", "feat/android-jarvis-alpha5", "feat/android-jarvis-alpha6", "feat/android-jarvis-alpha7", "feat/android-jarvis-alpha8", "feat/android-jarvis-alpha9"]
+    branches: ["feat/android-jarvis-baseline", "feat/android-jarvis-streaming", "feat/android-jarvis-alpha4", "feat/android-jarvis-alpha5", "feat/android-jarvis-alpha6", "feat/android-jarvis-alpha7", "feat/android-jarvis-alpha8", "feat/android-jarvis-alpha9", "feat/android-jarvis-alpha10"]
     # tv-webos ve tv-tizen: telefondan kurulum için uygulamaya gömülen Samsung paketi bunlardan derlenir.
     paths: ["couchsubs-android/**", "design/yeni-arayuz/**", "core/Sources/CouchSubsCore/Resources/**", "scripts/fetch-packs.py", "tv-webos/**", "tv-tizen/**", ".github/workflows/android-app.yml"]
   workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
 
 jobs:
   test:
@@ -26,7 +30,6 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
-          gradle testDebugUnitTest --tests 'com.couchsubs.mobile.core.JarvisDubbingTest' --tests 'com.couchsubs.mobile.service.ElevenLabsVoiceTest' -Pcouchsubs.skipNative=true -Pcouchsubs.requireTvPackages=true --no-daemon
           gradle testDebugUnitTest -Pcouchsubs.skipNative=true -Pcouchsubs.requireTvPackages=true --no-daemon
       - uses: actions/upload-artifact@v4
         if: always()
@@ -37,11 +40,19 @@ jobs:
             couchsubs-android/app/build/test-results
 
   apk:
-    if: github.ref == 'refs/heads/feat/android-jarvis-baseline' || github.ref == 'refs/heads/feat/android-jarvis-streaming' || github.ref == 'refs/heads/feat/android-jarvis-alpha4' || github.ref == 'refs/heads/feat/android-jarvis-alpha5' || github.ref == 'refs/heads/feat/android-jarvis-alpha6' || github.ref == 'refs/heads/feat/android-jarvis-alpha7' || github.ref == 'refs/heads/feat/android-jarvis-alpha8' || github.ref == 'refs/heads/feat/android-jarvis-alpha9'
+    if: github.ref == 'refs/heads/feat/android-jarvis-baseline' || github.ref == 'refs/heads/feat/android-jarvis-streaming' || github.ref == 'refs/heads/feat/android-jarvis-alpha4' || github.ref == 'refs/heads/feat/android-jarvis-alpha5' || github.ref == 'refs/heads/feat/android-jarvis-alpha6' || github.ref == 'refs/heads/feat/android-jarvis-alpha7' || github.ref == 'refs/heads/feat/android-jarvis-alpha8' || github.ref == 'refs/heads/feat/android-jarvis-alpha9' || github.ref == 'refs/heads/feat/android-jarvis-alpha10'
     needs: test
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Download the verified Alpha 9 APK for certificate comparison
+        if: github.ref == 'refs/heads/feat/android-jarvis-alpha10'
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50141024185
+          name: jarvis-android-arm64
+          path: ${{ runner.temp }}/jarvis-alpha9
       - name: JARVIS release signing
         env:
           KEYSTORE: ${{ secrets.JARVIS_ANDROID_KEYSTORE_BASE64 }}
@@ -77,6 +88,7 @@ jobs:
       - name: NDK ve CMake
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;27.0.12077973" "cmake;3.22.1" > /dev/null
       - name: Derle
+        shell: bash
         working-directory: couchsubs-android
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -85,11 +97,20 @@ jobs:
         run: |
           gradle assembleRelease -Pjarvis.allowNoBundledPacks=true -Pcouchsubs.abis=arm64-v8a -Pcouchsubs.patchChiaki=true -Pcouchsubs.requireTvPackages=true --no-daemon
           mkdir -p ../dist
-          apk=../dist/JARVIS-2.0.0-alpha.9-arm64.apk
+          apk=../dist/JARVIS-2.0.0-alpha.10-arm64.apk
           cp app/build/outputs/apk/release/*.apk "$apk"
           unzip -Z1 "$apk" | grep -Fx 'lib/arm64-v8a/libcouchsubs-jni.so'
           apksigner=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
-          "$apksigner" verify --verbose "$apk"
+          "$apksigner" verify --verbose --print-certs "$apk" | tee "$RUNNER_TEMP/alpha10-signature.txt"
+          if [[ "$GITHUB_REF" == 'refs/heads/feat/android-jarvis-alpha10' ]]; then
+            "$apksigner" verify --print-certs "$RUNNER_TEMP/jarvis-alpha9/JARVIS-2.0.0-alpha.9-arm64.apk" > "$RUNNER_TEMP/alpha9-signature.txt"
+            diff -u <(grep -E '^Signer #[0-9]+ certificate SHA-256 digest:' "$RUNNER_TEMP/alpha9-signature.txt") \
+                    <(grep -E '^Signer #[0-9]+ certificate SHA-256 digest:' "$RUNNER_TEMP/alpha10-signature.txt")
+            grep -q '^Signer #1 certificate SHA-256 digest:' "$RUNNER_TEMP/alpha10-signature.txt"
+            "$(dirname "$apksigner")/aapt" dump badging "$apk" > "$RUNNER_TEMP/alpha10-package.txt"
+            grep -F "name='io.jarvis.dubbing.v2' versionCode='10' versionName='2.0.0-alpha.10'" "$RUNNER_TEMP/alpha10-package.txt"
+            grep -Ex "native-code: 'arm64-v8a'[[:space:]]*" "$RUNNER_TEMP/alpha10-package.txt"
+          fi
           (cd ../dist && sha256sum "$(basename "$apk")" > SHA256SUMS)
       - name: Remove signing file
         if: always()

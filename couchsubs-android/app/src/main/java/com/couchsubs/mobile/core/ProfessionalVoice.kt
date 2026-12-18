@@ -226,18 +226,19 @@ class ProfessionalVoice(
         }
     }
 
-    fun audio(request: VoiceRequest, stillNeeded: () -> Boolean = { true }): ByteArray? =
-        render(request, previewLimit = null, stillNeeded, null)
+    fun audio(request: VoiceRequest, stillNeeded: () -> Boolean = { true }, maySubmit: () -> Boolean = { true }): ByteArray? =
+        render(request, previewLimit = null, stillNeeded, null, maySubmit)
 
     /** Cache hits return the WAV without invoking onPcm or making a provider request. */
-    fun streamAudio(request: VoiceRequest, onPcm: (ByteArray) -> Unit, stillNeeded: () -> Boolean = { true }): ByteArray? =
-        render(request, previewLimit = null, stillNeeded, onPcm)
+    fun streamAudio(request: VoiceRequest, onPcm: (ByteArray) -> Unit, stillNeeded: () -> Boolean = { true },
+                    maySubmit: () -> Boolean = { true }): ByteArray? =
+        render(request, previewLimit = null, stillNeeded, onPcm, maySubmit)
 
     /** A preview authorizes this one request and cannot open a live session. */
     fun preview(request: VoiceRequest, creditLimit: Int, stillNeeded: () -> Boolean): ByteArray? =
-        render(request, creditLimit, stillNeeded, null)
+        render(request, creditLimit, stillNeeded, null, { true })
 
-    private fun render(request: VoiceRequest, previewLimit: Int?, stillNeeded: () -> Boolean, onPcm: ((ByteArray) -> Unit)?): ByteArray? {
+    private fun render(request: VoiceRequest, previewLimit: Int?, stillNeeded: () -> Boolean, onPcm: ((ByteArray) -> Unit)?, maySubmit: () -> Boolean): ByteArray? {
         archive.read(request)?.let { report(null); return it }
         val ticket = synchronized(lock) {
             if (!stillNeeded() || busy) return null
@@ -263,6 +264,7 @@ class ProfessionalVoice(
             val quote = provider.quote(request, live = previewLimit == null) ?: throw VoiceFailure("ElevenLabs kredi tahmini oluşturulamadı.")
             synchronized(lock) {
                 if (!authorized()) return null
+                if (!maySubmit()) throw VoiceFailure("Replik kredi ayrılmadan önce güncelliğini yitirdi.", beforeText = true)
                 val available = previewLimit ?: (limit - reserved)
                 if (quote.credits <= 0) throw VoiceFailure("ElevenLabs kredi tahmini geçersiz.")
                 if (quote.credits > quote.accountRemaining) {

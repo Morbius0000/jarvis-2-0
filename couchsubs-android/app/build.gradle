@@ -56,8 +56,8 @@ android {
         minSdk 26
         targetSdk 36
         // JARVIS keeps its own package and version sequence.
-        versionCode((findProperty('couchsubs.versionCode') ?: '9').toString().toInteger())
-        versionName((findProperty('couchsubs.versionName') ?: '2.0.0-alpha.9').toString())
+        versionCode((findProperty('couchsubs.versionCode') ?: '10').toString().toInteger())
+        versionName((findProperty('couchsubs.versionName') ?: '2.0.0-alpha.10').toString())
         ndk { abiFilters(*abis) }
         buildConfigField 'String', 'PACKS_URL', "\"${secret('packs.url', 'https://couchsubs-packs.enmera.workers.dev')}\""
         // Yedek adres: workers.dev'e ulaşamayan ağlar için (DNS/reklam engelleyici/operatör, #583). Aynı Worker.

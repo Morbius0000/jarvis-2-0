@@ -25,6 +25,17 @@ class RapidDialogueCaptureTest {
         buffer.offer("a", 400) { 4 }
         assertNull(buffer.take("b", 410).sample)
     }
+    @Test fun visibleDuplicateSurvivesExpiryOfItsFirstObservation() {
+        val buffer = RapidFrameBuffer<String> { a,b -> a == b }
+        for (time in 0L..200L step 50) buffer.offer("region", time) { "Bekle!" }
+        buffer.offer("region", 250) { "Koş!" }
+        val first = buffer.take("region", 250).sample!!
+        assertEquals("Bekle!", first.value)
+        assertEquals(0L, first.capturedAt)
+        assertEquals(200L, first.lastSeenAt)
+        assertEquals("Koş!", buffer.take("region", 250).sample!!.value)
+    }
+
     @Test fun exactDuplicateOnlyAndTinyContrastChange() {
         val buffer = RapidFrameBuffer<ByteArray> { a,b -> a.contentEquals(b) }
         assertTrue(buffer.offer(1, 0) { byteArrayOf(30,30) }.stored)

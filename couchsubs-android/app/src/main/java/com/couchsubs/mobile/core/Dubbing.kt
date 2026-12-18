@@ -35,11 +35,13 @@ enum class DubbingOutput(val id: String) {
 /** Seslendirilecek bir cümle (Swift SpokenLine). */
 data class SpokenLine(val english: String, val turkish: String, val speaker: String? = null, val newTurn: Boolean = false) {
     companion object {
-        fun nativeTurkish(source: String): List<SpokenLine> {
+        fun nativeTurkish(source: String): List<SpokenLine> = turns(source, filterHud = true)
+
+        internal fun turns(source: String, filterHud: Boolean = false): List<SpokenLine> {
             val result = mutableListOf<SpokenLine>()
             for (raw in source.lineSequence()) {
                 val line = raw.trim()
-                if (line.none { it.isLetter() } || LiveDubbingPolicy.isHud(line)) continue
+                if (line.none { it.isLetter() } || (filterHud && LiveDubbingPolicy.isHud(line))) continue
                 val prefix = SpeakerPrefix.split(line)
                 val turn = line.first() in "-–—"
                 val body = prefix?.body ?: if (turn) line.drop(1).trim() else line
@@ -60,6 +62,19 @@ data class SpokenLine(val english: String, val turkish: String, val speaker: Str
          * başlayan satır yeni konuşmadır ("- Gidelim." / "- Bekle!").
          */
         fun of(source: String, translation: String): List<SpokenLine> {
+            val sourceTurns = turns(source)
+            if (sourceTurns.size > 1) {
+                val rows = translation.lineSequence().map(String::trim).filter { it.any(Char::isLetter) }.toList()
+                val translatedTurns = turns(translation)
+                val translated = when {
+                    translatedTurns.size == sourceTurns.size -> translatedTurns.map { it.turkish }
+                    rows.size == sourceTurns.size -> rows
+                    else -> null
+                }
+                if (translated != null) return sourceTurns.zip(translated) { turn, body -> turn.copy(turkish = body) }
+                // A package may supply an unsegmented translation. Its speaker boundaries are unknown.
+                return listOf(SpokenLine(source, translation))
+            }
             val speaker = SpeakerPrefix.split(source)?.name
             val text = if (speaker != null) SpeakerPrefix.split(translation)?.takeIf { it.name == speaker }?.body ?: translation else translation
             return text.split('\n').map { it.trim() }.filter { line -> line.any { it.isLetter() } }.map { line ->
