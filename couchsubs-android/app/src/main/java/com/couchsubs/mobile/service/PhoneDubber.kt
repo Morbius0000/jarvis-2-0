@@ -58,11 +58,16 @@ class PhoneDubber(context: Context) {
     private val speechIds = java.util.concurrent.atomic.AtomicLong()
     private val pendingSpeech = java.util.concurrent.ConcurrentHashMap<Long, Long>()
     fun pendingSpeechMs(): Long = pendingSpeech.values.sum()
-    private fun adaptiveSpeed(enqueuedAt: Long, id: Long? = null): Float = LiveDubbingPolicy.speed(
-        Services.settings.professionalPlaybackPercent, Services.settings.adaptiveDubbingSpeed,
-        voiceWorker.queue.size + voicePlayer.queue.size,
-        monotonicClock() - enqueuedAt,
-        if (id == null) -1 else pendingSpeech.entries.sumOf { if (it.key == id) 0L else it.value })
+    private val arrivalIntervals = ArrayDeque<Long>()
+    private var lastArrival: Long? = null
+    @Volatile private var cadenceMs: Long? = null
+
+    private fun adaptiveSpeed(id: Long?, remainingMs: Long, canAccelerate: Boolean = true): Float {
+        return LiveDubbingPolicy.timedSpeed(
+            Services.settings.professionalPlaybackPercent, Services.settings.professionalAdaptiveCeilingPercent,
+            Services.settings.adaptiveDubbingSpeed, cadenceMs, remainingMs,
+            pendingSpeech.entries.sumOf { if (it.key == id) 0L else it.value }, canAccelerate)
+    }
     private val generation = AtomicInteger()
     private val playerLock = Any()
     private val admissionLock = Any()
@@ -75,6 +80,7 @@ class PhoneDubber(context: Context) {
         { Services.settings.secrets.get("elevenlabs") },
         useMultiContext = { Services.settings.experimentalMultiContext },
         warmModel = { Services.settings.professionalModel },
+        failureDiagnostic = { Log.w(TAG, it) },
         transportMetric = latency::add,
     ) { first, complete ->
         Log.d(TAG, "professional first_audio_ms=$first generation_ms=$complete")
@@ -129,7 +135,18 @@ class PhoneDubber(context: Context) {
               capturedAt: Long = monotonicClock()) {
         if (lines.isEmpty()) return
         if (Services.settings.professionalDubbing) {
-            synchronized(admissionLock) { enqueueProfessional(lines, output, capturedAt) }
+            synchronized(admissionLock) {
+                lastArrival?.let {
+                    val interval = capturedAt - it
+                    if (interval in 1..8_000) {
+                        if (arrivalIntervals.size == 5) arrivalIntervals.removeFirst()
+                        arrivalIntervals.addLast(interval)
+                    } else if (interval > 8_000) arrivalIntervals.clear()
+                }
+                cadenceMs = if (arrivalIntervals.size >= 3) arrivalIntervals.sorted()[arrivalIntervals.size / 2] else null
+                lastArrival = capturedAt
+                enqueueProfessional(lines, output, capturedAt)
+            }
             return
         }
         stop()
@@ -236,7 +253,6 @@ class PhoneDubber(context: Context) {
                         val wav = try {
                             val cached = latency.measure("WAV RAM eşleşmesi") { preloaded.get(request) }
                             if (cached != null) {
-                                professional.report(null)
                                 cached
                             } else if (stream == null) professional.audio(request, ::active, ::maySubmit)
                             else professional.streamAudio(request, onPcm = { chunk ->
@@ -320,6 +336,9 @@ class PhoneDubber(context: Context) {
             voiceWorker.queue.drainTo(cancelled)
             voicePlayer.queue.drainTo(cancelled)
             pendingSpeech.clear()
+            arrivalIntervals.clear()
+            lastArrival = null
+            cadenceMs = null
             preloaded.evictAll()
         }
         liveStats.skip("Oturum durduruldu; bekleyen işler iptal edildi.", cancelled.size)
@@ -345,7 +364,7 @@ class PhoneDubber(context: Context) {
             if (generation.get() != number || stream.state().failed) return false
             val minimum = AudioTrack.getMinBufferSize(VoiceArchive.RATE, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
             check(minimum > 0)
-            val bufferBytes = maxOf(minimum, 4096)
+            val bufferBytes = maxOf((minimum * 3 / 2 + 3) and -2, 4096)
             val audio = AudioTrack.Builder()
                 .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
@@ -357,6 +376,27 @@ class PhoneDubber(context: Context) {
             check(audio.state == AudioTrack.STATE_INITIALIZED)
             if (android.os.Build.VERSION.SDK_INT >= 31) runCatching {
                 audio.setStartThresholdInFrames(minOf(audio.bufferSizeInFrames, LIVE_PREBUFFER_BYTES / 2))
+            }
+            var actualSpeed = 1f
+            var lastSpeedCheck = 0L
+            var speedSupported = true
+            fun updateSpeed(state: LivePcmBuffer.State, initial: Boolean = false) {
+                val now = monotonicClock()
+                if (!speedSupported || (!initial && now - lastSpeedCheck < 750)) return
+                lastSpeedCheck = now
+                val playedFrames = audio.playbackHeadPosition.toLong() and 0xffffffffL
+                val receivedMs = state.size * 1000L / (VoiceArchive.RATE * 2)
+                val remainingMs = (receivedMs - playedFrames * 1000L / VoiceArchive.RATE).coerceAtLeast(0)
+                val requested = adaptiveSpeed(speechId, remainingMs, state.finished)
+                if (kotlin.math.abs(requested - actualSpeed) < if (initial) .01f else .05f) return
+                runCatching {
+                    audio.playbackParams = audio.playbackParams.setSpeed(requested).setPitch(1f)
+                    actualSpeed = audio.playbackParams.speed
+                }.onFailure {
+                    speedSupported = false
+                    Log.w(TAG, "PCM speed rejected; actual_speed=$actualSpeed")
+                }
+                Log.d(TAG, "PCM requested_speed=$requested actual_speed=$actualSpeed")
             }
             var offset = 0
             var playing = false
@@ -375,7 +415,10 @@ class PhoneDubber(context: Context) {
             while (generation.get() == number) {
                 val state = stream.state()
                 if (state.failed) return false
-                if (playing) observeOutput()
+                if (playing) {
+                    observeOutput()
+                    updateSpeed(state)
+                }
                 val count = stream.readInto(offset, data)
                 if (count == 0) {
                     if (state.finished && offset == state.size) break
@@ -397,12 +440,9 @@ class PhoneDubber(context: Context) {
                     offset += n
                     if (!playing) {
                         if (generation.get() != number || stream.state().failed) return false
+                        updateSpeed(stream.state(), initial = true)
                         audio.play()
                         latency.add("PCM play çağrısı", (monotonicClock() - enqueuedAt) * 1_000_000)
-                        val speed = adaptiveSpeed(enqueuedAt, speechId)
-                        if (speed != 1f) runCatching {
-                            audio.playbackParams = audio.playbackParams.setSpeed(speed).setPitch(1f)
-                        }.onFailure { Log.w(TAG, "Live PCM speed unsupported; normal playback retained", it) }
                         playing = true
                         Log.d(TAG, "professional streaming_start_ms=${android.os.SystemClock.elapsedRealtime() - started}")
                     }
@@ -473,16 +513,23 @@ class PhoneDubber(context: Context) {
                     prepare()
                     start()
                     enqueuedAt?.let { latency.add("WAV start çağrısı", (monotonicClock() - it) * 1_000_000) }
-                    val speed = enqueuedAt?.let { adaptiveSpeed(it, speechId) } ?: (Services.settings.professionalPlaybackPercent / 100f)
+                    val speed = enqueuedAt?.let { adaptiveSpeed(speechId, duration.toLong()) } ?: (Services.settings.professionalPlaybackPercent / 100f)
                     if (speed != 1f) runCatching {
                         playbackParams = playbackParams.setSpeed(speed).setPitch(1f)
-                        actualSpeed = speed
+                        actualSpeed = playbackParams.speed
                     }.onFailure { Log.w(TAG, "WAV speed unsupported; normal playback retained", it) }
                 }
             }
-            val deadline = android.os.SystemClock.elapsedRealtime() + (duration / actualSpeed).toLong() + 2500L
+            Log.d(TAG, "WAV actual_speed=$actualSpeed")
+            var lastPosition = 0
+            var deadline = android.os.SystemClock.elapsedRealtime() + 2500L
             var firstOutput = false
             while (generation.get() == number && android.os.SystemClock.elapsedRealtime() < deadline) {
+                val position = synchronized(playerLock) { runCatching { player?.currentPosition }.getOrNull() }
+                if (position != null && position > lastPosition) {
+                    lastPosition = position
+                    deadline = android.os.SystemClock.elapsedRealtime() + 2500L
+                }
                 if (!firstOutput && enqueuedAt != null) {
                     val timestamp = synchronized(playerLock) { runCatching { player?.timestamp }.getOrNull() }
                     if (timestamp != null && timestamp.anchorMediaTimeUs > 0 && timestamp.mediaClockRate > 0) {

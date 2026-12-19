@@ -372,7 +372,7 @@ class ElevenLabsVoiceTest {
     @Test fun preTextMultiHandshakeFailureFallsBackOnceWithoutSecondReservation() {
         MockWebServer().use { server ->
             metadata(server)
-            server.enqueue(MockResponse().setResponseCode(403))
+            server.enqueue(MockResponse().setResponseCode(503))
             val submissions = AtomicInteger()
             server.enqueue(socket(submissions) { ws ->
                 ws.send(JSONObject().put("audio", base64(pcm)).put("is_final", true).toString())
@@ -388,6 +388,32 @@ class ElevenLabsVoiceTest {
             assertFalse(session.state().uncertain)
             assertEquals(5, server.requestCount)
         }
+    }
+
+    @Test fun persistentHandshakeDenialDoesNotFallBackToStandard() {
+        MockWebServer().use { server ->
+            metadata(server)
+            server.enqueue(MockResponse().setResponseCode(403))
+            val provider = ElevenLabsVoice({ "test-key" }, server.url("/").toString().trimEnd('/'),
+                useMultiContext = { true })
+            var pending = false
+            val voice = ProfessionalVoice(VoiceArchive(directory.newFolder()), provider, { pending }, { pending = it; true })
+            assertTrue(voice.enable(100))
+            assertNull(voice.audio(request))
+            assertEquals(4, server.requestCount)
+            assertEquals(0, voice.state().reserved)
+            assertFalse(pending)
+        }
+    }
+
+    @Test fun providerQuotaIdentifierAndJsonCodeAreSeparateFromSocketClose() {
+        val error = assertThrows(VoiceFailure::class.java) {
+            DialogueFrames().receive("""{"error":"quota_exceeded","code":1008,"message":"private payload"}""")
+        }
+        assertEquals("quota_exceeded", error.providerId)
+        assertEquals(1008, error.jsonCode)
+        assertNull(error.closeCode)
+        assertFalse(error.userMessage.contains("private payload"))
     }
 
     private fun session(server: MockWebServer): ProfessionalVoice {

@@ -145,7 +145,17 @@ internal fun InputStream.readUpTo(limit: Int): ByteArray {
 
 data class VoiceQuote(val credits: Int, val accountRemaining: Long)
 
-class VoiceFailure(val userMessage: String, val beforeText: Boolean = false) : Exception(userMessage)
+class VoiceFailure(
+    val userMessage: String,
+    val beforeText: Boolean = false,
+    val transportFailure: Boolean = false,
+    val providerId: String? = null,
+    val jsonCode: Int? = null,
+    val closeCode: Int? = null,
+) : Exception(userMessage) {
+    fun atSubmission(submitted: Boolean) =
+        VoiceFailure(userMessage, !submitted, transportFailure, providerId, jsonCode, closeCode)
+}
 
 interface ProfessionalVoiceProvider {
     fun quote(request: VoiceRequest): VoiceQuote?
@@ -158,6 +168,12 @@ interface ProfessionalVoiceProvider {
     /** Chunks are for playback only; the returned, finalized PCM is still required for archiving. */
     fun synthesizeStreaming(request: VoiceRequest, stillNeeded: () -> Boolean, onPcm: (ByteArray) -> Unit): ByteArray? =
         synthesize(request, stillNeeded)?.also { onPcm(it) }
+
+    fun synthesizeStreaming(request: VoiceRequest, stillNeeded: () -> Boolean, maySubmit: () -> Boolean,
+                            onPcm: (ByteArray) -> Unit): ByteArray? {
+        if (!maySubmit()) throw VoiceFailure("Replik gönderim süresini aştı.", beforeText = true)
+        return synthesizeStreaming(request, stillNeeded, onPcm)
+    }
 }
 
 /** A durable pending marker blocks new paid requests after an ambiguous result or process restart. */
@@ -246,7 +262,7 @@ class ProfessionalVoice(
         render(request, creditLimit, stillNeeded, null, { true })
 
     private fun render(request: VoiceRequest, previewLimit: Int?, stillNeeded: () -> Boolean, onPcm: ((ByteArray) -> Unit)?, maySubmit: () -> Boolean): ByteArray? {
-        archive.read(request)?.let { report(null); return it }
+        archive.read(request)?.let { return it }
         val ticket = synchronized(lock) {
             if (!stillNeeded() || busy) return null
             issue = when {
@@ -289,8 +305,7 @@ class ProfessionalVoice(
             }
 
             val pcm = try {
-                if (onPcm == null) provider.synthesize(request, ::authorized)
-                else provider.synthesizeStreaming(request, ::authorized, onPcm)
+                provider.synthesizeStreaming(request, ::authorized, maySubmit, onPcm ?: {})
             } catch (error: VoiceFailure) {
                 if (error.beforeText) synchronized(lock) {
                     if (writePending(false)) reserved -= quote.credits
@@ -298,7 +313,11 @@ class ProfessionalVoice(
                 throw error
             }
             val wav = pcm?.let(VoiceArchive::fromPcm) ?: throw VoiceFailure("ElevenLabs tamamlanmış PCM ses döndürmedi.")
-            if (!archive.save(request, wav)) throw VoiceFailure("ElevenLabs sesi geldi fakat WAV arşivine kaydedilemedi.")
+            if (!archive.save(request, wav)) {
+                // Playback can finish. Retain the durable guard against paying for an unarchived line again.
+                report("Ses tamamlandı fakat WAV arşivine yazılamadı. Yeni ücretli istekler incelemeye kadar durduruldu.")
+                return wav
+            }
             synchronized(lock) {
                 if (!writePending(false)) issue = "Ses kaydedildi fakat kredi rezervasyonu kapatılamadı."
             }

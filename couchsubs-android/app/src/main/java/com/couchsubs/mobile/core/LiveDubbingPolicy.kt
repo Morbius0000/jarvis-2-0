@@ -31,6 +31,18 @@ object LiveDubbingPolicy {
         return maxOf(base, target) / 100f
     }
 
+    fun timedSpeed(basePercent: Int, ceilingPercent: Int, adaptive: Boolean, cadenceMs: Long?,
+                   remainingMs: Long, queuedMs: Long, canAccelerate: Boolean): Float {
+        val ceiling = ceilingPercent.coerceIn(100, 150) / 100f
+        val manual = basePercent.coerceIn(100, 150) / 100f
+        if (!adaptive) return manual
+        val base = minOf(manual, ceiling)
+        if (!canAccelerate || cadenceMs == null || cadenceMs <= 0 || queuedMs <= cadenceMs / 2) return base
+        val safeWindow = (cadenceMs - (queuedMs - cadenceMs).coerceAtLeast(0L) / 4)
+            .coerceAtLeast(cadenceMs / 2).coerceAtLeast(1)
+        return (remainingMs.toFloat() / safeWindow).coerceIn(base, ceiling)
+    }
+
     // Narrow native Turkish HUD exclusions: leave named dialogue and ordinary short utterances intact.
     private val distance = Regex("^\\s*\\d+(?:[.,]\\d+)?\\s*(?:m|km)\\s*$", RegexOption.IGNORE_CASE)
     private val tutorial = Regex("\\b(?:R[123]|L[123]|[xX]|[△○□×])\\s+ile\\s+basılı\\s+tutarak\\b", RegexOption.IGNORE_CASE)

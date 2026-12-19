@@ -146,18 +146,32 @@ internal fun ProfessionalDubbingSettings() {
     }
     Text("Canlı oturumda hesap kredisi kısa bir pencereyle takip edilir. Oturum sınırı, özel tarife ve belirsiz harcama koruması değişmez.")
     var speed by remember { mutableStateOf(settings.professionalPlaybackPercent) }
-    val speeds = listOf(100, 105, 110, 115)
-    TileLabel("Telefon seslendirme hızı")
-    Segmented(listOf("1.00x", "1.05x", "1.10x", "1.15x"), speeds.indexOf(speed).coerceAtLeast(0)) {
-        speed = speeds[it]
-        settings.professionalPlaybackPercent = speed
-    }
+    val speeds = (100..150 step 5).toList()
+    var ceiling by remember { mutableStateOf(settings.professionalAdaptiveCeilingPercent) }
     var adaptive by remember { mutableStateOf(settings.adaptiveDubbingSpeed) }
-    SwitchRow("Akıllı konuşma hızı", "Bekleyen ses süresi ve replik yaşı arttıkça temel hızdan 1.25x'e kadar çıkar. Sakin konuşmada temel hız korunur.", adaptive) {
+    fun speedLabel(value: Int) = "${value / 100}.${(value % 100).toString().padStart(2, '0')}x"
+    TileLabel("Telefon taban hızı ${speedLabel(speed)}")
+    for (group in speeds.chunked(4)) {
+        Segmented(group.map(::speedLabel), group.indexOf(speed)) {
+            speed = group[it]
+            settings.professionalPlaybackPercent = speed
+        }
+    }
+    SwitchRow("Akıllı konuşma hızı", "Repliklerin geliş aralığına ve bekleyen ses süresine göre hızı ayarlar.", adaptive) {
         settings.adaptiveDubbingSpeed = it
         adaptive = it
     }
-    Text("Yeni ve arşivdeki sesler için; ek ElevenLabs kredisi kullanılmaz. TV çıkışı değişmez.")
+    if (adaptive) {
+        TileLabel("Akıllı hız üst sınırı ${speedLabel(ceiling)}")
+        for (group in speeds.chunked(4)) {
+            Segmented(group.map(::speedLabel), group.indexOf(ceiling)) {
+                ceiling = group[it]
+                settings.professionalAdaptiveCeilingPercent = ceiling
+            }
+        }
+        Text("Akıllı modun taban hızı ${speedLabel(minOf(speed, ceiling))}.")
+    }
+    Text("Hız ayarı telefon ses çıkışında uygulanır. TV 1.00x hızda oynatır.")
     VoiceProfilePicker(profiles[profile]) { profile = it }
     Field(voiceId, { voiceId = it }, "Voice ID")
     SecondaryButton("Ses kimliğini kaydet", enabled = ElevenLabsVoice.voiceId.matches(voiceId.trim())) {

@@ -5,6 +5,15 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class LiveDubbingPolicyTest {
+    @Test fun timedSpeedUsesCadenceAndHonorsEveryManualSetting() {
+        for (setting in 100..150 step 5) {
+            assertEquals(setting / 100f, LiveDubbingPolicy.timedSpeed(setting, 125, false, null, 0, 0, false), .001f)
+        }
+        assertEquals(1.05f, LiveDubbingPolicy.timedSpeed(105, 150, true, null, 3500, 7000, true), .001f)
+        assertEquals(1.50f, LiveDubbingPolicy.timedSpeed(105, 150, true, 1500, 3500, 7000, true), .001f)
+        assertEquals(1.25f, LiveDubbingPolicy.timedSpeed(140, 125, true, 1500, 3500, 7000, false), .001f)
+    }
+
     @Test fun adaptiveSpeedRespectsBaseAndBacklog() {
         assertEquals(1.05f, LiveDubbingPolicy.speed(105, true, 0, 500), 0.001f)
         assertEquals(1.10f, LiveDubbingPolicy.speed(105, true, 1, 500), 0.001f)

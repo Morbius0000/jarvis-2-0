@@ -29,7 +29,7 @@ internal class MultiDialogueSocket(
     private val ready = CountDownLatch(1)
     private var closed = false
     private var opened = false
-    private var failureMessage: String? = null
+    private var failureMessage: VoiceFailure? = null
     private val socketStartedAt = System.nanoTime()
     private var lastUsed = socketStartedAt
     private var active: Job? = null
@@ -44,13 +44,15 @@ internal class MultiDialogueSocket(
         var result: Result<ByteArray>? = null
     }
 
-    private fun finishError(message: String) {
-        if (failureMessage == null) failureMessage = message
+    private fun finishError(message: String) = finishError(VoiceFailure(message))
+
+    private fun finishError(error: VoiceFailure) {
+        if (failureMessage == null) failureMessage = error
         closed = true
         ready.countDown()
         active?.let { job ->
             if (job.result == null) {
-                job.result = Result.failure(VoiceFailure(message, beforeText = !job.submitted))
+                job.result = Result.failure(error.atSubmission(job.submitted))
                 job.done.countDown()
             }
         }
@@ -93,7 +95,7 @@ internal class MultiDialogueSocket(
                             job.done.countDown()
                         }
                     } catch (error: Exception) {
-                        finishError((error as? VoiceFailure)?.userMessage ?: "ElevenLabs Multi-Context mesajı geçersiz.")
+                        finishError(error as? VoiceFailure ?: VoiceFailure("ElevenLabs Multi-Context mesajı geçersiz."))
                         webSocket.cancel()
                     }
                 }
@@ -105,14 +107,15 @@ internal class MultiDialogueSocket(
             }
 
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) = synchronized(lock) {
-                finishError("ElevenLabs Multi-Context bağlantısı kapandı (WS $code).")
+                finishError(VoiceFailure("ElevenLabs Multi-Context bağlantısı kapandı (WS $code).", closeCode = code))
                 webSocket.close(1000, null)
                 Unit
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) = synchronized(lock) {
-                finishError("ElevenLabs Multi-Context bağlantı hatası" +
-                    (response?.code?.let { " (HTTP $it)." } ?: "."))
+                finishError(VoiceFailure("ElevenLabs Multi-Context bağlantı hatası" +
+                    (response?.code?.let { " (HTTP $it)." } ?: "."),
+                    transportFailure = response == null || response.code in 500..599))
             }
         })
 
@@ -143,23 +146,23 @@ internal class MultiDialogueSocket(
     }
 
     fun render(
-        request: VoiceRequest, stillNeeded: () -> Boolean, onPcm: (ByteArray) -> Unit,
+        request: VoiceRequest, stillNeeded: () -> Boolean, maySubmit: () -> Boolean, onPcm: (ByteArray) -> Unit,
         timing: (Long, Long) -> Unit,
     ): ByteArray {
         val started = System.nanoTime()
         val job = Job { chunk -> if (stillNeeded()) runCatching { onPcm(chunk) } }
         if (!ready.await(8, TimeUnit.SECONDS)) {
             dispose()
-            throw VoiceFailure("ElevenLabs Multi-Context bağlantı zaman aşımı.", beforeText = true)
+            throw VoiceFailure("ElevenLabs Multi-Context bağlantı zaman aşımı.", beforeText = true, transportFailure = true)
         }
         transportMetric("WebSocket kalıcı hazır olma beklemesi", System.nanoTime() - started)
         synchronized(lock) {
             if (closed || !opened || active != null || !stillNeeded()) {
-                throw VoiceFailure(failureMessage ?: "ElevenLabs Multi-Context bağlantısı hazır değil; ücretli metin gönderilmedi.", beforeText = true)
+                throw (failureMessage ?: VoiceFailure("ElevenLabs Multi-Context bağlantısı hazır değil; ücretli metin gönderilmedi.")).atSubmission(false)
             }
             active = job
             fun send(frame: JSONObject) = socket.send(frame.put("context_id", job.id).toString())
-            if (!send(JSONObject().put("voices", JSONArray().put(request.voiceId))) || !stillNeeded()) {
+            if (!send(JSONObject().put("voices", JSONArray().put(request.voiceId))) || !maySubmit()) {
                 finishError("ElevenLabs Multi-Context başlangıcı durduruldu.")
                 socket.cancel()
             } else {

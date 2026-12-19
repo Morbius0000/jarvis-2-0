@@ -484,8 +484,14 @@ class AppSettings(context: Context) : AreaStore {
         set(value) = prefs.edit().putBoolean("dubbing.professional.adaptiveSpeed", value).apply()
 
     var professionalPlaybackPercent: Int
-        get() = prefs.getInt("dubbing.professional.playbackPercent", 105).takeIf { it in setOf(100, 105, 110, 115) } ?: 105
-        set(value) = prefs.edit().putInt("dubbing.professional.playbackPercent", value.coerceIn(100, 115)).apply()
+        get() = prefs.getInt("dubbing.professional.playbackPercent", 105).takeIf { it in 100..150 && it % 5 == 0 } ?: 105
+        set(value) = prefs.edit().putInt("dubbing.professional.playbackPercent", ((value.coerceIn(100, 150) + 2) / 5 * 5)).apply()
+
+    var professionalAdaptiveCeilingPercent: Int
+        get() = prefs.getInt("dubbing.professional.adaptiveCeilingPercent", 125)
+            .takeIf { it in 100..150 && it % 5 == 0 } ?: 125
+        set(value) = prefs.edit().putInt("dubbing.professional.adaptiveCeilingPercent",
+            (value.coerceIn(100, 150) + 2) / 5 * 5).apply()
 
     var professionalProfiles: String
         get() = prefs.getString("dubbing.professional.profiles", null) ?: "{}"

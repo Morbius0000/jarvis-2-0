@@ -28,6 +28,7 @@ internal class ElevenLabsVoice(
     private val endpoint: String = "https://api.elevenlabs.io",
     private val useMultiContext: () -> Boolean = { false },
     private val warmModel: () -> String? = { null },
+    private val failureDiagnostic: (String) -> Unit = {},
     private val transportMetric: (String, Long) -> Unit = { _, _ -> },
     private val timing: (firstAudioMs: Long, completeMs: Long) -> Unit = { _, _ -> },
 ) : ProfessionalVoiceProvider {
@@ -135,6 +136,11 @@ internal class ElevenLabsVoice(
         synthesizeStreaming(request, stillNeeded) { }
 
     override fun synthesizeStreaming(request: VoiceRequest, stillNeeded: () -> Boolean, onPcm: (ByteArray) -> Unit): ByteArray {
+        return synthesizeStreaming(request, stillNeeded, { true }, onPcm)
+    }
+
+    override fun synthesizeStreaming(request: VoiceRequest, stillNeeded: () -> Boolean, maySubmit: () -> Boolean,
+                                     onPcm: (ByteArray) -> Unit): ByteArray {
         val approved = permit
         permit = null
         if (approved?.request != request || approved.secret != key()) {
@@ -146,7 +152,10 @@ internal class ElevenLabsVoice(
             throw VoiceFailure("Canlı kredi penceresi değişti veya bütçe yetersiz.", beforeText = true)
         }
         try {
-            return renderApproved(approved, request, stillNeeded, onPcm)
+            return renderApproved(approved, request, stillNeeded, {
+                stillNeeded() && maySubmit() && key() == approved.secret &&
+                    (!approved.live || sessionEpoch.get() == approved.epoch)
+            }, onPcm)
         } catch (error: VoiceFailure) {
             if (approved.live && error.beforeText) creditWindow.release(approved.secret, approved.epoch, approved.credits)
             throw error
@@ -154,14 +163,23 @@ internal class ElevenLabsVoice(
     }
 
     private fun renderApproved(approved: Permit, request: VoiceRequest, stillNeeded: () -> Boolean,
+                               maySubmit: () -> Boolean,
                                onPcm: (ByteArray) -> Unit): ByteArray {
+        val dialogueId = java.util.UUID.randomUUID()
+        fun diagnostic(transport: String, error: VoiceFailure, firstPcm: Boolean) {
+            val phase = if (error.beforeText) "before_text" else if (firstPcm) "first_pcm" else "sent"
+            failureDiagnostic("line=$dialogueId transport=$transport phase=$phase provider=${error.providerId ?: "-"} " +
+                "json_code=${error.jsonCode ?: "-"} close_code=${error.closeCode ?: "-"}")
+        }
         if (approved.multi) {
+            var firstPcm = false
             val socket = approved.preparedSocket ?: contextSocket(approved.secret, request.modelId)
             try {
                 transportStatus = "Kalıcı ElevenLabs bağlantısı (deneysel)"
-                return socket.render(request, stillNeeded, onPcm, timing)
+                return socket.render(request, stillNeeded, maySubmit, { firstPcm = true; onPcm(it) }, timing)
             } catch (error: VoiceFailure) {
-                if (!error.beforeText || !stillNeeded()) throw error
+                diagnostic("persistent", error, firstPcm)
+                if (!error.beforeText || !error.transportFailure || !maySubmit()) throw error
                 // A confirmed pre-text failure cannot have consumed synthesis credits.
                 // Keep the same durable reservation; never retry submitted/ambiguous text.
                 disabledMultiEpoch = approved.epoch
@@ -185,10 +203,12 @@ internal class ElevenLabsVoice(
         var sentAt: Long? = null
         var result: Result<ByteArray>? = null
 
-        fun fail(message: String) {
+        fun fail(error: VoiceFailure) {
             synchronized(lock) {
                 if (result != null) return
-                result = Result.failure(VoiceFailure(message, beforeText = !submitted))
+                val failure = error.atSubmission(submitted)
+                diagnostic("standard", failure, dialogue.hasAudio)
+                result = Result.failure(failure)
                 done.countDown()
             }
         }
@@ -199,24 +219,24 @@ internal class ElevenLabsVoice(
                 synchronized(lock) {
                     if (result != null) return
                     if (!stillNeeded()) {
-                        fail("Ses isteği gönderilmeden durduruldu.")
+                        fail(VoiceFailure("Ses isteği gönderilmeden durduruldu."))
                         return
                     }
                     val begin = JSONObject().put("voices", JSONArray().put(request.voiceId))
                     val input = JSONObject().put("voice_id", request.voiceId).put("text", request.text)
                     val line = JSONObject().put("inputs", JSONArray().put(input))
-                    if (!webSocket.send(begin.toString()) || !stillNeeded()) {
-                        fail("ElevenLabs ses oturumu başlatılamadı veya durduruldu.")
+                    if (!webSocket.send(begin.toString()) || !maySubmit()) {
+                        fail(VoiceFailure("ElevenLabs ses oturumu başlatılamadı veya durduruldu."))
                         return
                     }
                     if (!webSocket.send(line.toString())) {
-                        fail("ElevenLabs ses isteği gönderilemedi.")
+                        fail(VoiceFailure("ElevenLabs ses isteği gönderilemedi."))
                         return
                     }
                     submitted = true
                     sentAt = System.nanoTime()
                     if (!webSocket.send(JSONObject().put("close_socket", true).toString())) {
-                        fail("ElevenLabs kapanış isteği gönderilemedi.")
+                        fail(VoiceFailure("ElevenLabs kapanış isteği gönderilemedi."))
                     }
                 }
             }
@@ -236,30 +256,31 @@ internal class ElevenLabsVoice(
                             done.countDown()
                         }
                     } catch (error: VoiceFailure) {
-                        fail(error.userMessage)
+                        fail(error)
                     }
                 }
             }
 
             override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
-                fail("ElevenLabs beklenmeyen ikili WebSocket mesajı gönderdi.")
+                fail(VoiceFailure("ElevenLabs beklenmeyen ikili WebSocket mesajı gönderdi."))
             }
 
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-                fail("ElevenLabs ses tamamlanmadan bağlantıyı kapattı (WS $code).")
+                fail(VoiceFailure("ElevenLabs ses tamamlanmadan bağlantıyı kapattı (WS $code).", closeCode = code))
                 webSocket.close(1000, null)
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                fail(if (response != null) httpIssue("WebSocket bağlantısı", response.code)
-                    else "ElevenLabs WebSocket bağlantısı kesildi veya zaman aşımına uğradı.")
+                fail(VoiceFailure(if (response != null) httpIssue("WebSocket bağlantısı", response.code)
+                    else "ElevenLabs WebSocket bağlantısı kesildi veya zaman aşımına uğradı.",
+                    transportFailure = response == null || response.code in 500..599))
             }
         }
 
         val url = "$endpoint/v1/text-to-dialogue/stream-input?model_id=${request.modelId}&output_format=pcm_16000"
         val socket = client.newWebSocket(Request.Builder().url(url).header("xi-api-key", approved.secret).build(), listener)
         try {
-            if (!done.await(18, TimeUnit.SECONDS)) fail("ElevenLabs ses tamamlanmadan zaman aşımına uğradı.")
+            if (!done.await(18, TimeUnit.SECONDS)) fail(VoiceFailure("ElevenLabs ses tamamlanmadan zaman aşımına uğradı."))
             val pcm = synchronized(lock) { checkNotNull(result).getOrThrow() }
             timing(((firstAt ?: startedAt) - startedAt) / 1_000_000, (System.nanoTime() - startedAt) / 1_000_000)
             socket.close(1000, null)
@@ -418,15 +439,17 @@ internal class DialogueFrames(private val onPcm: (ByteArray) -> Unit = {}) {
             val id = frame.optString("error")
             val reason = when (id) {
                 "authentication_required", "invalid_api_key", "invalid_api_key_permissions" -> "kimlik doğrulama veya anahtar izni"
-                "quota_exceeded", "insufficient_credits", "payment_required" -> "hesap kredisi"
+                "quota_exceeded", "insufficient_credits" -> "sağlayıcı kredi kotası"
+                "payment_required" -> "ödeme gerekli"
                 "voice_not_found", "invalid_voice_id" -> "Voice ID erişimi"
                 "model_not_found", "invalid_model_id", "unsupported_model" -> "model erişimi"
                 "invalid_message", "validation_error", "invalid_request" -> "mesaj biçimi veya parametre"
                 "rate_limit_exceeded", "too_many_requests" -> "istek sınırı"
                 else -> "sağlayıcı hatası"
             }
-            val code = frame.optInt("code").takeIf { it in 1000..4999 }
-            throw VoiceFailure("ElevenLabs WebSocket: $reason${code?.let { " (WS $it)" }.orEmpty()}.")
+            val code = frame.optInt("code", -1).takeIf { it >= 0 }
+            throw VoiceFailure("ElevenLabs WebSocket: $reason.", providerId = id.takeIf { reason != "sağlayıcı hatası" },
+                jsonCode = code)
         }
         if (frame.has("audio") && !frame.isNull("audio")) {
             val encoded = frame.opt("audio") as? String ?: throw VoiceFailure("ElevenLabs ses parçası geçersiz.")
