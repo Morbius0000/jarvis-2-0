@@ -80,7 +80,7 @@ class SubtitleReader(language: String = "en") : AutoCloseable {
             if (width < 16 || height < 16 || width.toLong() * height > maxPixels) return null
             // Yerel taraf arabelleği her karede yeniden yazar: konum ve sınır başkasının işini bozmasın diye kopya.
             val out = reuse?.nv21?.takeIf { it.size == width * height * 3 / 2 }
-                ?: ByteArray(width * height * 3 / 2).apply { fill(128.toByte(), width * height) }
+                ?: ByteArray(width * height * 3 / 2)
             val copy = frame.copyLumaRegion
             if (copy != null) {
                 if (!copy(left, top, width, height, out)) return null
@@ -93,6 +93,7 @@ class SubtitleReader(language: String = "en") : AutoCloseable {
                     buffer.get(out, y * width, width)
                 }
             }
+            out.fill(128.toByte(), width * height)
             var signature = 1125899906842597L
             for (y in 0 until height step 8) {
                 for (x in 0 until width step 8) signature = 31 * signature + (out[y * width + x].toInt() and 0xf0)
