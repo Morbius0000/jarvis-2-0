@@ -60,7 +60,8 @@ class YoutubeStartupSmoke : Instrumentation() {
         await("consent accepted by service (${activity.result})") { activity.result == "requested" }
         await("active foreground screen capture with ImageReader frames", 45_000) {
             val status = LiveState.status.value
-            check(status.running || status.error == null) { status.error.orEmpty() }
+            // The optional translation model can fail to download and leave a notice from the
+            // previous session. Use the current service and its own ImageReader as the test oracle.
             status.running && status.youtube && activity.capturedFrames() > 0
         }
     }
