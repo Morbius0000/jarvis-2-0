@@ -121,6 +121,9 @@ class TranslationService : Service() {
             }
         }
 
+        internal fun youtubeCapturedFrames(): Long =
+            (current?.session as? YoutubeFrameSource)?.framesReceived ?: 0
+
         fun pauseYoutube(paused: Boolean) {
             current?.takeIf { it.youtube }?.setYoutubePaused(paused)
         }
@@ -1732,7 +1735,7 @@ class TranslationService : Service() {
         background.scheduleWithFixedDelay({
             // Kare sayacıyla "oyunun kendi altyazısını açın" ipucu da güncellenir (SubtitleOffTip; GitHub #503, #566).
             session?.let { source -> LiveState.update {
-                if (youtube) it.copy(framesReceived = source.framesReceived,
+                if (youtube) it.copy(framesReceived = youtubeCapturedFrames(),
                     youtubeOcrSubmitted = youtubeOcrSubmitted.get(), youtubeOcrRead = youtubeOcrRead.get())
                 else it.withFrames(source.framesReceived, System.currentTimeMillis())
             } }

@@ -84,10 +84,25 @@ jobs:
         working-directory: couchsubs-android
         shell: bash
         run: |
-          "$ANDROID_HOME/emulator/emulator" -avd jarvis-api34 -no-window -no-audio -no-boot-anim \
-            -no-snapshot -gpu swiftshader_indirect > "$RUNNER_TEMP/jarvis-emulator.log" 2>&1 &
-          timeout 300 adb wait-for-device
-          timeout 300 bash -c 'until [[ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = 1 ]]; do sleep 2; done'
+          adb start-server
+          QT_QPA_PLATFORM=offscreen "$ANDROID_HOME/emulator/emulator" -avd jarvis-api34 -port 5554 \
+            -no-window -noaudio -no-boot-anim -no-snapshot -gpu swiftshader -memory 3072 \
+            > "$RUNNER_TEMP/jarvis-emulator.log" 2>&1 &
+          emulator_pid=$!
+          booted=false
+          for attempt in $(seq 1 90); do
+            if [[ "$(timeout 5 adb -s emulator-5554 shell getprop sys.boot_completed 2>/dev/null | tr -d "\r" || true)" = 1 ]]; then
+              booted=true
+              break
+            fi
+            kill -0 "$emulator_pid" 2>/dev/null || break
+            sleep 3
+          done
+          if [[ "$booted" != true ]]; then
+            details=$(tail -n 16 "$RUNNER_TEMP/jarvis-emulator.log" | paste -sd ' ' | cut -c1-1600)
+            echo "::error::Android 14 emulator could not boot. $details"
+            exit 1
+          fi
           adb shell input keyevent KEYCODE_WAKEUP
           adb shell wm dismiss-keyguard
           adb install app/build/outputs/apk/debug/app-debug.apk
@@ -100,7 +115,7 @@ jobs:
           fi
       - name: Collect emulator startup diagnostics
         if: always()
-        run: adb logcat -d -s AndroidRuntime YoutubeFrameSource CouchSubsService > "$RUNNER_TEMP/jarvis-emulator-logcat.txt" || true
+        run: timeout 15 adb logcat -d -s AndroidRuntime YoutubeFrameSource CouchSubsService > "$RUNNER_TEMP/jarvis-emulator-logcat.txt" || true
       - uses: actions/upload-artifact@v4
         if: always()
         with:

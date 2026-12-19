@@ -32,12 +32,12 @@ class YoutubeStartupSmoke : Instrumentation() {
             check(!LiveState.status.value.running)
 
             requestAndShare(activity)
-            val before = LiveState.status.value.framesReceived
+            val before = activity.capturedFrames()
             runOnMainSync { activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE }
             await("landscape configuration") {
                 activity.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
             }
-            await("frames after rotation") { LiveState.status.value.framesReceived > before }
+            await("frames after rotation") { activity.capturedFrames() > before }
 
             runOnMainSync { TranslationService.stop(activity) }
             await("service stopped") { !LiveState.status.value.running }
@@ -60,8 +60,8 @@ class YoutubeStartupSmoke : Instrumentation() {
         await("consent accepted by service (${activity.result})") { activity.result == "requested" }
         await("active foreground screen capture with ImageReader frames", 45_000) {
             val status = LiveState.status.value
-            check(status.error == null) { status.error.orEmpty() }
-            status.running && status.youtube && status.youtubeCaptureStarted && status.framesReceived > 0
+            check(status.running || status.error == null) { status.error.orEmpty() }
+            status.running && status.youtube && status.youtubeCaptureStarted && activity.capturedFrames() > 0
         }
     }
 

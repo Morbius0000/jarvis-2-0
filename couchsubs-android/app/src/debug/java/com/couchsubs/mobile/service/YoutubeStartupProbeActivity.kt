@@ -25,6 +25,8 @@ class YoutubeStartupProbeActivity : Activity() {
         })
     }
 
+    fun capturedFrames(): Long = TranslationService.youtubeCapturedFrames()
+
     fun requestProjection() {
         check(Build.VERSION.SDK_INT >= 34)
         result = "waiting"
