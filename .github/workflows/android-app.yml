@@ -64,9 +64,13 @@ jobs:
           test -e /dev/kvm || { echo "::error::This runner has no KVM device for the Android emulator."; exit 1; }
           sudo chown "$(id -u):$(id -g)" /dev/kvm
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platform-tools" "emulator" "system-images;android-34;google_apis;x86_64"
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/jarvis-avds"
+          mkdir -p "$ANDROID_AVD_HOME"
           echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd --name jarvis-api34 \
             --package 'system-images;android-34;google_apis;x86_64' --device pixel_7 --force
+          test -s "$ANDROID_AVD_HOME/jarvis-api34.ini" || { echo "::error::avdmanager did not create the Android 14 AVD registration."; exit 1; }
           test -x "$ANDROID_HOME/platform-tools/adb"
+          echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
       - name: Build emulator app and startup instrumentation
         working-directory: couchsubs-android
