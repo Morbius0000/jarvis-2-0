@@ -111,7 +111,7 @@ jobs:
           adb shell wm dismiss-keyguard
           adb install app/build/outputs/apk/debug/app-debug.apk
           adb install app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-          timeout 150 adb shell am instrument -w io.jarvis.dubbing.v2.test/com.couchsubs.mobile.service.YoutubeStartupSmoke | tee "$RUNNER_TEMP/jarvis-instrumentation.log"
+          timeout 210 adb shell am instrument -w io.jarvis.dubbing.v2.test/com.couchsubs.mobile.service.YoutubeStartupSmoke | tee "$RUNNER_TEMP/jarvis-instrumentation.log"
           if ! grep -Fq 'PASS: Android 14 consent denial' "$RUNNER_TEMP/jarvis-instrumentation.log"; then
             details=$(grep -E 'FAIL:|INSTRUMENTATION_FAILED|shortMsg=' "$RUNNER_TEMP/jarvis-instrumentation.log" | tail -n 4 | paste -sd ' ' | cut -c1-1500)
             echo "::error::Screen sharing startup test failed. $details"

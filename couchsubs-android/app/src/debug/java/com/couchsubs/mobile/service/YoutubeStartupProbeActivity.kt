@@ -25,6 +25,14 @@ class YoutubeStartupProbeActivity : Activity() {
         })
     }
 
+    @Volatile var focused = false
+        private set
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        focused = hasFocus
+    }
+
     fun capturedFrames(): Long = TranslationService.youtubeCapturedFrames()
 
     fun requestProjection() {

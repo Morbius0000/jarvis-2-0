@@ -3,6 +3,7 @@ package com.couchsubs.mobile.service
 
 import android.app.Activity
 import android.app.Instrumentation
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
@@ -26,12 +27,18 @@ class YoutubeStartupSmoke : Instrumentation() {
                 Intent(targetContext, YoutubeStartupProbeActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             ) as YoutubeStartupProbeActivity
             screen = activity
+            val automation = uiAutomation
+            automation.serviceInfo = automation.serviceInfo.apply {
+                flags = flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or
+                    AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
+            }
+            await("test screen focused before denial") { activity.focused }
             runOnMainSync { activity.requestProjection() }
-            clickConsent(accept = false)
+            clickConsent(accept = false, attempt = "denial")
             await("consent denial delivered") { activity.result == "denied" }
             check(!LiveState.status.value.running)
 
-            requestAndShare(activity)
+            requestAndShare(activity, "first approval")
             val before = activity.capturedFrames()
             runOnMainSync { activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE }
             await("landscape configuration") {
@@ -41,7 +48,11 @@ class YoutubeStartupSmoke : Instrumentation() {
 
             runOnMainSync { TranslationService.stop(activity) }
             await("service stopped") { !LiveState.status.value.running }
-            requestAndShare(activity) // A new consent after shutdown must create a fresh capture.
+            runOnMainSync { activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT }
+            await("portrait before restart") {
+                activity.resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT
+            }
+            requestAndShare(activity, "approval after stop")
             runOnMainSync { TranslationService.stop(activity) }
             await("second service stopped") { !LiveState.status.value.running }
         }
@@ -54,11 +65,12 @@ class YoutubeStartupSmoke : Instrumentation() {
             Bundle().apply { putString("stream", "\n$message\n") })
     }
 
-    private fun requestAndShare(activity: YoutubeStartupProbeActivity) {
+    private fun requestAndShare(activity: YoutubeStartupProbeActivity, attempt: String) {
+        await("test screen focused before $attempt") { activity.focused }
         runOnMainSync { activity.requestProjection() }
-        clickConsent(accept = true)
-        await("consent accepted by service (${activity.result})") { activity.result == "requested" }
-        await("active foreground screen capture with ImageReader frames", 45_000) {
+        clickConsent(accept = true, attempt = attempt)
+        await("consent accepted by service for $attempt") { activity.result == "requested" }
+        await("active foreground screen capture with ImageReader frames for $attempt", 45_000) {
             val status = LiveState.status.value
             // The optional translation model can fail to download and leave a notice from the
             // previous session. Use the current service and its own ImageReader as the test oracle.
@@ -66,19 +78,28 @@ class YoutubeStartupSmoke : Instrumentation() {
         }
     }
 
-    private fun clickConsent(accept: Boolean) {
+    private fun clickConsent(accept: Boolean, attempt: String) {
         val labels = if (accept) setOf("Start now", "Start sharing", "Allow") else setOf("Cancel", "Don't allow")
         val button = if (accept) "android:id/button1" else "android:id/button2"
-        await("system screen capture consent button ${labels.first()}") {
-            val root = uiAutomation.rootInActiveWindow ?: return@await false
-            if (root.packageName?.toString() !in setOf("com.android.systemui", "com.google.android.permissioncontroller",
-                    "com.android.permissioncontroller")) return@await false
-            fun visit(node: AccessibilityNodeInfo): Boolean {
-                if ((node.viewIdResourceName == button || node.text?.toString() in labels) &&
-                    node.isClickable && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
-                return (0 until node.childCount).any { i -> node.getChild(i)?.let(::visit) == true }
+        val consentPackages = setOf("com.android.systemui", "com.google.android.permissioncontroller",
+            "com.android.permissioncontroller")
+        val visible = linkedSetOf<String>()
+        try {
+            await("system screen capture consent button for $attempt", 30_000) {
+                val roots = listOfNotNull(uiAutomation.rootInActiveWindow) + uiAutomation.windows.mapNotNull { it.root }
+                fun visit(node: AccessibilityNodeInfo): Boolean {
+                    val text = node.text?.toString()
+                    if (node.isClickable) {
+                        if (visible.size < 12) visible.add("${node.viewIdResourceName.orEmpty()} ${text.orEmpty()}")
+                        if ((node.viewIdResourceName == button || text in labels) &&
+                            node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+                    }
+                    return (0 until node.childCount).any { index -> node.getChild(index)?.let(::visit) == true }
+                }
+                roots.any { root -> root.packageName?.toString() in consentPackages && visit(root) }
             }
-            visit(root)
+        } catch (failure: IllegalStateException) {
+            error("${failure.message}. Visible system controls: ${visible.joinToString().ifEmpty { "(none)" }}")
         }
     }
 
