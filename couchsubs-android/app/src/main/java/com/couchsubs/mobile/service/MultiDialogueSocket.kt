@@ -2,6 +2,7 @@
 package com.couchsubs.mobile.service
 
 import com.couchsubs.mobile.core.VoiceFailure
+import com.couchsubs.mobile.core.VoiceIssue
 import com.couchsubs.mobile.core.VoiceRequest
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
@@ -115,7 +116,8 @@ internal class MultiDialogueSocket(
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) = synchronized(lock) {
                 finishError(VoiceFailure("ElevenLabs Multi-Context bağlantı hatası" +
                     (response?.code?.let { " (HTTP $it)." } ?: "."),
-                    transportFailure = response == null || response.code in 500..599))
+                    transportFailure = response == null || response.code in 500..599,
+                    category = if (response?.code in setOf(401, 402, 403, 429)) VoiceIssue.PROVIDER_REJECTION else VoiceIssue.OTHER))
             }
         })
 

@@ -4,6 +4,7 @@ package com.couchsubs.mobile.service
 import com.couchsubs.mobile.core.ProfessionalVoiceProvider
 import com.couchsubs.mobile.core.VoiceArchive
 import com.couchsubs.mobile.core.VoiceFailure
+import com.couchsubs.mobile.core.VoiceIssue
 import com.couchsubs.mobile.core.VoiceQuote
 import com.couchsubs.mobile.core.VoiceRequest
 import com.couchsubs.mobile.core.readUpTo
@@ -273,7 +274,8 @@ internal class ElevenLabsVoice(
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 fail(VoiceFailure(if (response != null) httpIssue("WebSocket bağlantısı", response.code)
                     else "ElevenLabs WebSocket bağlantısı kesildi veya zaman aşımına uğradı.",
-                    transportFailure = response == null || response.code in 500..599))
+                    transportFailure = response == null || response.code in 500..599,
+                    category = if (response?.code in setOf(401, 402, 403, 429)) VoiceIssue.PROVIDER_REJECTION else VoiceIssue.OTHER))
             }
         }
 
@@ -449,7 +451,7 @@ internal class DialogueFrames(private val onPcm: (ByteArray) -> Unit = {}) {
             }
             val code = frame.optInt("code", -1).takeIf { it >= 0 }
             throw VoiceFailure("ElevenLabs WebSocket: $reason.", providerId = id.takeIf { reason != "sağlayıcı hatası" },
-                jsonCode = code)
+                jsonCode = code, category = if (reason != "sağlayıcı hatası") VoiceIssue.PROVIDER_REJECTION else VoiceIssue.OTHER)
         }
         if (frame.has("audio") && !frame.isNull("audio")) {
             val encoded = frame.opt("audio") as? String ?: throw VoiceFailure("ElevenLabs ses parçası geçersiz.")

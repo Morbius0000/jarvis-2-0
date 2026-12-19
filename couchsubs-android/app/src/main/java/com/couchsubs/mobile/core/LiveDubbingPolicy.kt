@@ -65,6 +65,13 @@ class LiveDubbingStats {
                         val bufferedFrames: Int = 0, val recoveredFrames: Int = 0, val droppedFrames: Int = 0,
                         val translationDropped: Int = 0, val translationReasons: Map<String, Int> = emptyMap())
     private var value = Snapshot(0,0,0,0,0,0,0,0,0,"")
+    private val voiceIssues = mutableMapOf<VoiceIssue, Int>()
+
+    @Synchronized fun recordVoiceIssue(issue: VoiceIssue) {
+        voiceIssues[issue] = (voiceIssues[issue] ?: 0) + 1
+    }
+
+    @Synchronized fun voiceIssueCounts(): Map<VoiceIssue, Int> = voiceIssues.toMap()
     @Synchronized fun snapshot() = value
     @Synchronized fun smartOcr(reused: Boolean) {
         value = if (reused) value.copy(smartReused = value.smartReused + 1)

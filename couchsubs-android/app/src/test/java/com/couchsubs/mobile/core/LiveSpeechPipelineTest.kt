@@ -51,6 +51,20 @@ class LiveSpeechPipelineTest {
         }
     }
 
+    @Test fun twelveFastNativeLinesKeepTheirSpeakerAndOrder() {
+        Replay().use { r ->
+            r.pipeline.nativeTurkish = { true }
+            val texts = listOf("Kapıyı tut.", "Tekneye koş!", "Erzak lazım.", "Çatılara dikkat.",
+                "Gölgede kal.", "Yan kapıyı kullan.", "Bizi takip eden yok.", "Yükseğe çık.",
+                "Işığı söndür.", "Köprüyü geç.", "Silahı bırak.", "Yola devam et.")
+            texts.forEachIndexed { i, line ->
+                r.frame("${if (i % 2 == 0) "ARTHUR" else "JOHN"}: $line")
+            }
+            assertEquals(texts, r.spoken.map { it.turkish })
+            assertEquals(texts.indices.map { if (it % 2 == 0) "ARTHUR" else "JOHN" }, r.spoken.map { it.speaker })
+        }
+    }
+
     @Test fun packedLineAndInterjectionPreserveOlderTranslationsAndSpeechOrder() {
         Replay().use { r ->
             r.pipeline.packLookup = { if (it == "Everything is ready.") PackMatch("Her şey hazır.") else null }

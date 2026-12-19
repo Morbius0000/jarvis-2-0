@@ -145,6 +145,8 @@ internal fun InputStream.readUpTo(limit: Int): ByteArray {
 
 data class VoiceQuote(val credits: Int, val accountRemaining: Long)
 
+enum class VoiceIssue { LOCAL_LIMIT, PROVIDER_REJECTION, UNCERTAIN_SUBMISSION, ARCHIVE, BLOCKED, PLAYBACK, OTHER }
+
 class VoiceFailure(
     val userMessage: String,
     val beforeText: Boolean = false,
@@ -152,9 +154,10 @@ class VoiceFailure(
     val providerId: String? = null,
     val jsonCode: Int? = null,
     val closeCode: Int? = null,
+    val category: VoiceIssue = VoiceIssue.OTHER,
 ) : Exception(userMessage) {
     fun atSubmission(submitted: Boolean) =
-        VoiceFailure(userMessage, !submitted, transportFailure, providerId, jsonCode, closeCode)
+        VoiceFailure(userMessage, !submitted, transportFailure, providerId, jsonCode, closeCode, category)
 }
 
 interface ProfessionalVoiceProvider {
@@ -182,6 +185,7 @@ class ProfessionalVoice(
     private val provider: ProfessionalVoiceProvider,
     private val pending: () -> Boolean,
     private val writePending: (Boolean) -> Boolean,
+    private val onIssue: (VoiceIssue) -> Unit = {},
 ) {
     data class State(val enabled: Boolean, val limit: Int, val reserved: Int, val uncertain: Boolean, val issue: String?) {
         val remaining get() = if (uncertain) 0 else limit - reserved
@@ -195,7 +199,7 @@ class ProfessionalVoice(
     private var busy = false
     private var issue: String? = null
 
-    fun report(message: String?) = synchronized(lock) { issue = message }
+    fun report(message: String?) = synchronized(lock) { if (!pending() || issue == null) issue = message }
 
     fun enable(creditLimit: Int): Boolean = synchronized(lock) {
         if (creditLimit !in 1..100_000 || busy || enabled || pending()) return false
@@ -266,11 +270,17 @@ class ProfessionalVoice(
         val ticket = synchronized(lock) {
             if (!stillNeeded() || busy) return null
             issue = when {
-                pending() -> issue ?: "Önceki ses isteğinin harcama durumu belirsiz."
+                pending() -> {
+                    onIssue(VoiceIssue.BLOCKED)
+                    issue ?: "Önceki ses isteğinin harcama durumu belirsiz."
+                }
                 previewLimit != null && enabled -> "Önce canlı seslendirme oturumunu durdurun."
                 previewLimit != null && previewLimit !in 1..100_000 -> "Deneme için geçerli bir kredi üst sınırı girin."
                 previewLimit == null && !enabled -> "Canlı seslendirme kapalı. Arşivde bu replik bulunamadı."
-                previewLimit == null && reserved >= limit -> "Oturum kredi sınırı doldu."
+                previewLimit == null && reserved >= limit -> {
+                    onIssue(VoiceIssue.LOCAL_LIMIT)
+                    "Oturum kredi sınırı doldu."
+                }
                 else -> null
             }
             if (issue != null) return null
@@ -294,7 +304,7 @@ class ProfessionalVoice(
                     throw VoiceFailure("ElevenLabs hesap kredisi yetersiz: ${quote.accountRemaining} kaldı, ${quote.credits} gerekiyor.")
                 }
                 if (quote.credits > available) {
-                    throw VoiceFailure("Oturum kredi sınırı yetersiz: $available kaldı, ${quote.credits} gerekiyor.")
+                    throw VoiceFailure("Oturum kredi sınırı yetersiz: $available kaldı, ${quote.credits} gerekiyor.", category = VoiceIssue.LOCAL_LIMIT)
                 }
                 if (!writePending(true)) throw VoiceFailure("Kredi rezervasyonu kaydedilemedi.")
                 if (previewLimit != null) {
@@ -315,7 +325,10 @@ class ProfessionalVoice(
             val wav = pcm?.let(VoiceArchive::fromPcm) ?: throw VoiceFailure("ElevenLabs tamamlanmış PCM ses döndürmedi.")
             if (!archive.save(request, wav)) {
                 // Playback can finish. Retain the durable guard against paying for an unarchived line again.
-                report("Ses tamamlandı fakat WAV arşivine yazılamadı. Yeni ücretli istekler incelemeye kadar durduruldu.")
+                onIssue(VoiceIssue.ARCHIVE)
+                synchronized(lock) {
+                    issue = "Ses tamamlandı fakat WAV arşivine yazılamadı. Yeni ücretli istekler incelemeye kadar durduruldu."
+                }
                 return wav
             }
             synchronized(lock) {
@@ -323,7 +336,16 @@ class ProfessionalVoice(
             }
             return wav
         } catch (error: VoiceFailure) {
-            report(error.userMessage)
+            synchronized(lock) {
+                val reason = if (pending() && error.category == VoiceIssue.OTHER)
+                    VoiceIssue.UNCERTAIN_SUBMISSION else error.category
+                onIssue(reason)
+                issue = error.userMessage
+                if (reason == VoiceIssue.PROVIDER_REJECTION && enabled) {
+                    enabled = false
+                    provider.endLiveSession()
+                }
+            }
             return null
         } catch (_: Exception) {
             report("ElevenLabs isteği beklenmedik bir hatayla durdu.")

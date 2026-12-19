@@ -91,6 +91,7 @@ class PhoneDubber(context: Context) {
         elevenLabs,
         { voiceBudget.getBoolean("pending", false) },
         { value -> voiceBudget.edit().putBoolean("pending", value).commit() },
+        onIssue = liveStats::recordVoiceIssue,
     )
     private val ready = CountDownLatch(1)
     @Volatile private var turkish = false
@@ -239,7 +240,10 @@ class PhoneDubber(context: Context) {
                                         else if (age() >= LiveDubbingPolicy.MAX_PLAYBACK_AGE_MS)
                                             liveStats.skip("Replik oynatma sırasındayken güncelliğini yitirdi.")
                                         else if (task()) liveStats.played()
-                                        else liveStats.fail("Ses oynatma tamamlanmadı veya oturum durdu.")
+                                        else {
+                                            if (active()) liveStats.recordVoiceIssue(com.couchsubs.mobile.core.VoiceIssue.PLAYBACK)
+                                            liveStats.fail("Ses oynatma tamamlanmadı veya oturum durdu.")
+                                        }
                                     } finally { pendingSpeech.remove(speechId) }
                                 }
                                 handedOff = true
@@ -522,6 +526,8 @@ class PhoneDubber(context: Context) {
             }
             Log.d(TAG, "WAV actual_speed=$actualSpeed")
             var lastPosition = 0
+            var lastAdjustment = monotonicClock()
+            var canAdjust = true
             var deadline = android.os.SystemClock.elapsedRealtime() + 2500L
             var firstOutput = false
             while (generation.get() == number && android.os.SystemClock.elapsedRealtime() < deadline) {
@@ -529,6 +535,21 @@ class PhoneDubber(context: Context) {
                 if (position != null && position > lastPosition) {
                     lastPosition = position
                     deadline = android.os.SystemClock.elapsedRealtime() + 2500L
+                }
+                if (position != null && canAdjust && enqueuedAt != null && monotonicClock() - lastAdjustment >= 750) {
+                    lastAdjustment = monotonicClock()
+                    val desired = adaptiveSpeed(speechId, (duration - position).coerceAtLeast(0).toLong())
+                    if (kotlin.math.abs(desired - actualSpeed) >= .05f) {
+                        synchronized(playerLock) {
+                            if (generation.get() == number) player?.let { audio ->
+                                runCatching {
+                                    audio.playbackParams = audio.playbackParams.setSpeed(desired).setPitch(1f)
+                                    actualSpeed = audio.playbackParams.speed
+                                }.onFailure { canAdjust = false }
+                            }
+                        }
+                        Log.d(TAG, "WAV requested_speed=$desired actual_speed=$actualSpeed")
+                    }
                 }
                 if (!firstOutput && enqueuedAt != null) {
                     val timestamp = synchronized(playerLock) { runCatching { player?.timestamp }.getOrNull() }

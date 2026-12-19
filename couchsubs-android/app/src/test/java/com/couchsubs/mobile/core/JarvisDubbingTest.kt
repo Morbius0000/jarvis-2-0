@@ -14,6 +14,31 @@ import org.junit.rules.TemporaryFolder
 class JarvisDubbingTest {
     @get:Rule val folders = TemporaryFolder()
 
+    @Test fun finishedVoicePlaysEvenIfArchiveCannotPersistAndRestartBlocksRepeat() {
+        val unavailableArchive = VoiceArchive(folders.newFile())
+        var pending = false
+        var paid = 0
+        val provider = object : ProfessionalVoiceProvider {
+            override fun quote(request: VoiceRequest) = VoiceQuote(1, 100)
+            override fun synthesize(request: VoiceRequest): ByteArray {
+                paid++
+                return ByteArray(320)
+            }
+        }
+        fun voice() = ProfessionalVoice(unavailableArchive, provider, { pending }, { pending = it; true })
+        val request = VoiceRequest("Ses tamamlandı.", "voice", "model")
+        val first = voice()
+        assertTrue(first.enable(10))
+        assertArrayEquals(VoiceArchive.fromPcm(ByteArray(320)), first.audio(request))
+        assertNull(unavailableArchive.read(request))
+        assertTrue(first.state().issue.orEmpty().contains("arşiv"))
+        assertTrue(pending)
+        val restarted = voice()
+        assertFalse(restarted.enable(10))
+        assertNull(restarted.audio(request))
+        assertEquals(1, paid)
+    }
+
     @Test fun nativeTurkishBypassesTranslationAndPackAndPreservesTheSpeaker() {
         assertEquals(
             listOf(SpokenLine("Aloy: Dur!", "Dur!", "Aloy")),
