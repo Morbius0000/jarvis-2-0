@@ -2201,13 +2201,14 @@ class TranslationService : Service() {
                 if (youtube) youtubeOcrRead.incrementAndGet()
                 activeReader.read(pixels)
             }
-            val ocrMs = if (reused) lastOcrMs else (com.couchsubs.mobile.core.monotonicClock() - ocrStarted).toInt()
+            val freshOcrMs = if (reused) null else (com.couchsubs.mobile.core.monotonicClock() - ocrStarted).toInt()
+            val ocrMs = freshOcrMs ?: lastOcrMs
             if (settings.dubbingEnabled && settings.professionalDubbing) {
                 val timing = Services.dubber.latency
                 timing.add("ROI yakalama", pixels.captureNanos)
-                if (!reused) {
+                if (freshOcrMs != null) {
                     timing.add("ilk kareden OCR başlangıcına", (ocrStarted - capturedAt).coerceAtLeast(0) * 1_000_000)
-                    timing.add("OCR başlangıcı → bitişi", ocrMs * 1_000_000L)
+                    timing.add("OCR başlangıcı → bitişi", freshOcrMs * 1_000_000L)
                 }
                 timing.report(started)?.let {
                     Log.i(TAG, it)
