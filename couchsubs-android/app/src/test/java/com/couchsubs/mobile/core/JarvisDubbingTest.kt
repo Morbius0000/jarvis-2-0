@@ -25,16 +25,19 @@ class JarvisDubbingTest {
                 return ByteArray(320)
             }
         }
-        fun voice() = ProfessionalVoice(unavailableArchive, provider, { pending }, { pending = it; true })
+        val finalized = mutableSetOf<VoiceRequest>()
+        fun voice() = ProfessionalVoice(unavailableArchive, provider, { pending }, { pending = it; true },
+            wasFinalizedWithoutArchive = { it in finalized },
+            rememberFinalizedWithoutArchive = { finalized.add(it) })
         val request = VoiceRequest("Ses tamamlandı.", "voice", "model")
         val first = voice()
         assertTrue(first.enable(10))
         assertArrayEquals(VoiceArchive.fromPcm(ByteArray(320)), first.audio(request))
         assertNull(unavailableArchive.read(request))
         assertTrue(first.state().issue.orEmpty().contains("arşiv"))
-        assertTrue(pending)
+        assertFalse(pending)
         val restarted = voice()
-        assertFalse(restarted.enable(10))
+        assertTrue(restarted.enable(10))
         assertNull(restarted.audio(request))
         assertEquals(1, paid)
     }

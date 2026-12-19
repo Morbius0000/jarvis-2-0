@@ -145,7 +145,7 @@ internal fun InputStream.readUpTo(limit: Int): ByteArray {
 
 data class VoiceQuote(val credits: Int, val accountRemaining: Long)
 
-enum class VoiceIssue { LOCAL_LIMIT, PROVIDER_REJECTION, UNCERTAIN_SUBMISSION, ARCHIVE, BLOCKED, PLAYBACK, OTHER }
+enum class VoiceIssue { LOCAL_LIMIT, PROVIDER_REJECTION, UNCERTAIN_SUBMISSION, ARCHIVE, BLOCKED, PLAYBACK, BEHIND_CEILING, OTHER }
 
 class VoiceFailure(
     val userMessage: String,
@@ -186,6 +186,8 @@ class ProfessionalVoice(
     private val pending: () -> Boolean,
     private val writePending: (Boolean) -> Boolean,
     private val onIssue: (VoiceIssue) -> Unit = {},
+    private val wasFinalizedWithoutArchive: (VoiceRequest) -> Boolean = { false },
+    private val rememberFinalizedWithoutArchive: (VoiceRequest) -> Boolean = { false },
 ) {
     data class State(val enabled: Boolean, val limit: Int, val reserved: Int, val uncertain: Boolean, val issue: String?) {
         val remaining get() = if (uncertain) 0 else limit - reserved
@@ -270,6 +272,10 @@ class ProfessionalVoice(
         val ticket = synchronized(lock) {
             if (!stillNeeded() || busy) return null
             issue = when {
+                wasFinalizedWithoutArchive(request) -> {
+                    onIssue(VoiceIssue.BLOCKED)
+                    issue ?: "Bu replik tamamlandı fakat WAV arşivine yazılamadı."
+                }
                 pending() -> {
                     onIssue(VoiceIssue.BLOCKED)
                     issue ?: "Önceki ses isteğinin harcama durumu belirsiz."
@@ -327,7 +333,12 @@ class ProfessionalVoice(
                 // Playback can finish. Retain the durable guard against paying for an unarchived line again.
                 onIssue(VoiceIssue.ARCHIVE)
                 synchronized(lock) {
-                    issue = "Ses tamamlandı fakat WAV arşivine yazılamadı. Yeni ücretli istekler incelemeye kadar durduruldu."
+                    val recorded = runCatching { rememberFinalizedWithoutArchive(request) }.getOrDefault(false)
+                    issue = if (recorded && writePending(false)) {
+                        "Ses tamamlandı fakat WAV arşivine yazılamadı. Bu replik tekrar ücretlendirilmez."
+                    } else {
+                        "Ses tamamlandı fakat WAV arşivine yazılamadı. Yeni ücretli istekler incelemeye kadar durduruldu."
+                    }
                 }
                 return wav
             }

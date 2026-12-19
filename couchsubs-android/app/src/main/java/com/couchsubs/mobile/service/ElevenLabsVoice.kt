@@ -393,7 +393,8 @@ internal class ElevenLabsVoice(
                     "invalid_request", "validation_error" -> "Sağlayıcı istek parametrelerini kabul etmedi."
                     else -> if (reply.code == 400 && stage == "Voice ID") "My Voices listesini ve Voice ID erişimini kontrol edin." else ""
                 }
-                throw VoiceFailure(httpIssue(stage, reply.code) + if (reason.isNotEmpty()) " $reason" else "")
+                throw VoiceFailure(httpIssue(stage, reply.code) + if (reason.isNotEmpty()) " $reason" else "",
+                    category = if (reply.code in setOf(401, 402, 403, 429)) VoiceIssue.PROVIDER_REJECTION else VoiceIssue.OTHER)
             }
             val bytes = reply.body?.byteStream()?.readUpTo(MAX_METADATA + 1)
             if (bytes == null || bytes.size > MAX_METADATA) throw VoiceFailure("ElevenLabs $stage yanıt boyutu geçersiz.")

@@ -56,6 +56,7 @@ class PhoneDubber(context: Context) {
     private val voicePlayer = voiceQueue("JARVIS voice playback", LiveDubbingPolicy.PLAYBACK_CAPACITY)
     fun liveQueueDepth(): Pair<Int, Int> = voiceWorker.queue.size to voicePlayer.queue.size
     private val speechIds = java.util.concurrent.atomic.AtomicLong()
+    private val beyondCeiling = java.util.concurrent.ConcurrentHashMap.newKeySet<Long>()
     private val pendingSpeech = java.util.concurrent.ConcurrentHashMap<Long, Long>()
     fun pendingSpeechMs(): Long = pendingSpeech.values.sum()
     private val arrivalIntervals = ArrayDeque<Long>()
@@ -63,10 +64,16 @@ class PhoneDubber(context: Context) {
     @Volatile private var cadenceMs: Long? = null
 
     private fun adaptiveSpeed(id: Long?, remainingMs: Long, canAccelerate: Boolean = true): Float {
-        return LiveDubbingPolicy.timedSpeed(
-            Services.settings.professionalPlaybackPercent, Services.settings.professionalAdaptiveCeilingPercent,
-            Services.settings.adaptiveDubbingSpeed, cadenceMs, remainingMs,
-            pendingSpeech.entries.sumOf { if (it.key == id) 0L else it.value }, canAccelerate)
+        val queued = pendingSpeech.entries.sumOf { if (it.key == id) 0L else it.value }
+        val cadence = cadenceMs
+        val ceiling = Services.settings.professionalAdaptiveCeilingPercent
+        val adaptive = Services.settings.adaptiveDubbingSpeed
+        if (id != null && adaptive && canAccelerate && cadence != null && queued > cadence / 2 &&
+            LiveDubbingPolicy.requiredSpeed(cadence, remainingMs, queued) > ceiling / 100f && beyondCeiling.add(id)) {
+            liveStats.recordVoiceIssue(com.couchsubs.mobile.core.VoiceIssue.BEHIND_CEILING)
+        }
+        return LiveDubbingPolicy.timedSpeed(Services.settings.professionalPlaybackPercent,
+            ceiling, adaptive, cadence, remainingMs, queued, canAccelerate)
     }
     private val generation = AtomicInteger()
     private val playerLock = Any()
@@ -92,6 +99,10 @@ class PhoneDubber(context: Context) {
         { voiceBudget.getBoolean("pending", false) },
         { value -> voiceBudget.edit().putBoolean("pending", value).commit() },
         onIssue = liveStats::recordVoiceIssue,
+        wasFinalizedWithoutArchive = { request -> voiceBudget.getBoolean("unarchived.${request.archiveId}", false) },
+        rememberFinalizedWithoutArchive = { request ->
+            voiceBudget.edit().putBoolean("unarchived.${request.archiveId}", true).commit()
+        },
     )
     private val ready = CountDownLatch(1)
     @Volatile private var turkish = false
@@ -244,7 +255,10 @@ class PhoneDubber(context: Context) {
                                             if (active()) liveStats.recordVoiceIssue(com.couchsubs.mobile.core.VoiceIssue.PLAYBACK)
                                             liveStats.fail("Ses oynatma tamamlanmadı veya oturum durdu.")
                                         }
-                                    } finally { pendingSpeech.remove(speechId) }
+                                    } finally {
+                                        beyondCeiling.remove(speechId)
+                                        pendingSpeech.remove(speechId)
+                                    }
                                 }
                                 handedOff = true
                                 true
@@ -340,6 +354,7 @@ class PhoneDubber(context: Context) {
             voiceWorker.queue.drainTo(cancelled)
             voicePlayer.queue.drainTo(cancelled)
             pendingSpeech.clear()
+            beyondCeiling.clear()
             arrivalIntervals.clear()
             lastArrival = null
             cadenceMs = null
@@ -515,13 +530,13 @@ class PhoneDubber(context: Context) {
                     setOnErrorListener { _, _, _ -> finished.countDown(); true }
                     setDataSource(source)
                     prepare()
-                    start()
-                    enqueuedAt?.let { latency.add("WAV start çağrısı", (monotonicClock() - it) * 1_000_000) }
                     val speed = enqueuedAt?.let { adaptiveSpeed(speechId, duration.toLong()) } ?: (Services.settings.professionalPlaybackPercent / 100f)
                     if (speed != 1f) runCatching {
                         playbackParams = playbackParams.setSpeed(speed).setPitch(1f)
                         actualSpeed = playbackParams.speed
                     }.onFailure { Log.w(TAG, "WAV speed unsupported; normal playback retained", it) }
+                    if (!isPlaying) start()
+                    enqueuedAt?.let { latency.add("WAV start çağrısı", (monotonicClock() - it) * 1_000_000) }
                 }
             }
             Log.d(TAG, "WAV actual_speed=$actualSpeed")
