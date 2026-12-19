@@ -140,14 +140,23 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Check out the archived Alpha 13 APK
-        if: github.ref == 'refs/heads/feat/android-jarvis-alpha14'
-        uses: actions/checkout@v4
+      - name: Verify Alpha 13 artifact provenance
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/50420542656/artifacts" | jq -e '
+            any(.artifacts[]; .id == 17282665720 and .name == "jarvis-android-arm64"
+              and .expired == false
+              and .digest == "sha256:463ea900642fd57248564d2e5226241b773ffce63822fe5e6da08b45270a5a3d"
+              and .workflow_run.id == 50420542656
+              and .workflow_run.head_sha == "899d4d25a83e13979cad5cbb9a644f779b637eb1")' > /dev/null
+      - name: Download the verified Alpha 13 artifact
+        uses: actions/download-artifact@v5
         with:
-          ref: backup/android-jarvis-alpha13-artifacts
-          path: alpha13-backup
-          sparse-checkout: archive/alpha13
-          persist-credentials: false
+          github-token: ${{ github.token }}
+          run-id: 50420542656
+          artifact-ids: 17282665720
+          path: alpha13-backup/archive/alpha13
       - name: Check out the pinned signing baseline
         uses: actions/checkout@v4
         with:
@@ -292,6 +301,8 @@ jobs:
             fi
           fi
           (cd dist && sha256sum JARVIS-2.0.0-alpha.14-arm64.apk > SHA256SUMS)
+          echo "::notice title=Verified Alpha 14 APK SHA-256::$(cat dist/SHA256SUMS)"
+          echo "::notice title=Verified Alpha 13 and Alpha 14 signer SHA-256::$(cat "$RUNNER_TEMP/alpha14-fingerprints.txt")"
       - name: Remove signing file
         if: always()
         run: rm -f "$RUNNER_TEMP/jarvis-release.jks"
