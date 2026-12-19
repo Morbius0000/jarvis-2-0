@@ -31,7 +31,15 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
-          if ! gradle testDebugUnitTest --stacktrace --max-workers=2 -Pcouchsubs.skipNative=true -Pcouchsubs.requireTvPackages=true --no-daemon > "$RUNNER_TEMP/jarvis-tests.log" 2>&1; then
+          run_tests() {
+            gradle testDebugUnitTest --stacktrace --max-workers=2 -Pcouchsubs.skipNative=true -Pcouchsubs.requireTvPackages=true --no-daemon > "$RUNNER_TEMP/jarvis-tests.log" 2>&1
+          }
+          if ! run_tests; then
+            if grep -q 'Received status code 429' "$RUNNER_TEMP/jarvis-tests.log"; then
+              echo "::warning::Dependency download was rate-limited. Retrying the same JVM suite once after 60 seconds."
+              sleep 60
+              run_tests && exit 0
+            fi
             details=$(grep -E '^e: |^Execution failed for task|^Caused by:|^> | FAILED|Could not resolve|Failed to transform|Could not download|Received status code' "$RUNNER_TEMP/jarvis-tests.log" | tail -n 16 | paste -sd ' ' | cut -c1-1600)
             echo "::error::Android test task failed. $details"
             tail -100 "$RUNNER_TEMP/jarvis-tests.log"
