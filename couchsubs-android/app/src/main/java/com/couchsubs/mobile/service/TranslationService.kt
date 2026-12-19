@@ -48,7 +48,6 @@ import com.couchsubs.mobile.remoteplay.ConsoleKind
 import com.couchsubs.mobile.remoteplay.DisconnectKind
 import com.couchsubs.mobile.remoteplay.FrameSource
 import com.couchsubs.mobile.remoteplay.YoutubeFrameSource
-import com.couchsubs.mobile.remoteplay.YoutubeStartupLog
 import com.couchsubs.mobile.core.YoutubeSubtitleGate
 import com.couchsubs.mobile.remoteplay.FrameSourceFactory
 import com.couchsubs.mobile.remoteplay.RegisteredConsole
@@ -103,7 +102,6 @@ class TranslationService : Service() {
         fun startYoutube(context: Context, consent: Intent, player: String, crop: CropRegion): Boolean {
             if (Build.VERSION.SDK_INT < 34 || player !in YOUTUBE_PLAYERS ||
                 current?.begun == true || LiveState.status.value.running) return false
-            LiveState.update { it.copy(error = null) }
             context.startForegroundService(Intent(context, TranslationService::class.java).apply {
                 action = ACTION_YOUTUBE
                 putExtra(EXTRA_CONSENT, consent)
@@ -857,46 +855,29 @@ class TranslationService : Service() {
             return START_NOT_STICKY
         }
         if (intent?.action == ACTION_YOUTUBE_PAUSE) {
-            if (youtube) youtubeCleanup { setYoutubePaused(!youtubePaused) }
+            if (youtube) setYoutubePaused(!youtubePaused)
             return START_NOT_STICKY
         }
         if (begun) return START_NOT_STICKY
 
-        if (intent?.action == ACTION_YOUTUBE) {
+        val replacement = if (intent?.action == ACTION_YOUTUBE) {
+            if (Build.VERSION.SDK_INT < 34) {
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            val consent = intent.getParcelableExtra(EXTRA_CONSENT, Intent::class.java)
+            val player = intent.getStringExtra(EXTRA_PLAYER)
+            val crop = intent.getDoubleArrayExtra(EXTRA_REGION)
+            if (consent == null || player !in YOUTUBE_PLAYERS || crop?.size != 4) {
+                stopSelf()
+                return START_NOT_STICKY
+            }
             youtube = true
-            startYoutubeCommand(intent)
-        } else {
-            startInForeground()
-            begun = true
-            begin()
-        }
-        return START_NOT_STICKY
-    }
-
-    private fun startYoutubeCommand(intent: Intent) {
-        var stage = YoutubeStartupLog.Stage.START_SERVICE
-        try {
-            check(Build.VERSION.SDK_INT >= 34)
-            val consent = checkNotNull(intent.getParcelableExtra(EXTRA_CONSENT, Intent::class.java))
-            val player = checkNotNull(intent.getStringExtra(EXTRA_PLAYER))
-            val crop = checkNotNull(intent.getDoubleArrayExtra(EXTRA_REGION))
-            check(player in YOUTUBE_PLAYERS && crop.size == 4)
             region = CropRegion(crop[0], crop[1], crop[2], crop[3])
             FramePreview.clear()
-
-            stage = YoutubeStartupLog.Stage.FOREGROUND
-            YoutubeStartupLog.record(this, stage)
-            startInForeground()
-            begun = true
-
-            stage = YoutubeStartupLog.Stage.PIPELINE_SETUP
-            YoutubeStartupLog.record(this, stage)
-            val replacement = FrameSourceFactory { context, frame, _ ->
-                YoutubeFrameSource(context, android.app.Activity.RESULT_OK, consent, player,
+            FrameSourceFactory { context, frame, _ ->
+                YoutubeFrameSource(context, android.app.Activity.RESULT_OK, consent, checkNotNull(player),
                     onFrame = frame,
-                    onStarted = {
-                        if (!destroyed) LiveState.update { it.copy(youtubeCaptureStarted = true) }
-                    },
                     onPreview = { if (!destroyed) FramePreview.offer(it, System.currentTimeMillis(), retain = true) },
                     onInterrupted = ::flushYoutube,
                     onTitle = { youtubeTitle = it },
@@ -922,15 +903,14 @@ class TranslationService : Service() {
                         }
                     },
                     onEnded = { failure ->
+                        flushYoutube()
                         if (!destroyed) {
-                            youtubeCleanup { flushYoutube() }
                             val message = when (failure) {
                                 YoutubeFrameSource.Failure.REVOKED -> R.string.youtube_ended
                                 YoutubeFrameSource.Failure.PROJECTION -> R.string.youtube_projection_failed
                                 YoutubeFrameSource.Failure.DISPLAY -> R.string.youtube_display_failed
                                 YoutubeFrameSource.Failure.RESIZE -> R.string.youtube_resize_failed
-                                YoutubeFrameSource.Failure.DELIVERY, YoutubeFrameSource.Failure.CALLBACK ->
-                                    R.string.youtube_delivery_failed
+                                YoutubeFrameSource.Failure.DELIVERY -> R.string.youtube_delivery_failed
                             }
                             LiveState.update { it.copy(error = getString(message)) }
                             stopSelf()
@@ -939,24 +919,18 @@ class TranslationService : Service() {
                     sampleInterval = { if (thermal < 2) 50 else com.couchsubs.mobile.core.ReadPace.intervalMs(thermal) },
                 ).also { it.setPaused(youtubePaused) }
             }
-            begin(replacement)
-        } catch (error: RuntimeException) {
-            YoutubeStartupLog.record(this, stage, error)
+        } else null
+        try {
+            startInForeground()
+        } catch (error: SecurityException) {
+            if (!youtube) throw error
             LiveState.update { it.copy(error = getString(R.string.youtube_projection_failed)) }
             stopSelf()
+            return START_NOT_STICKY
         }
-    }
-
-    private inline fun youtubeCleanup(block: () -> Unit) {
-        if (!youtube) {
-            block()
-            return
-        }
-        try {
-            block()
-        } catch (error: RuntimeException) {
-            YoutubeStartupLog.record(this, YoutubeStartupLog.Stage.CLEANUP, error)
-        }
+        begun = true
+        begin(replacement)
+        return START_NOT_STICKY
     }
 
     /**
@@ -1077,7 +1051,6 @@ class TranslationService : Service() {
             try {
                 setup(console, accountId, replacement)
             } catch (error: Throwable) {
-                if (youtube) YoutubeStartupLog.record(this, YoutubeStartupLog.Stage.PIPELINE_SETUP, error)
                 // Exception değil Throwable: bu iş parçacığında yakalanmayan hata (ör. OutOfMemoryError) bütün uygulamayı
                 // kapatır, PS5 bağlantısı da kopar. Kurulum sürerken durdurulduysa (zamanlayıcı kapanmış olur) yalnız
                 // kurulanlar kapatılır.
@@ -1735,7 +1708,7 @@ class TranslationService : Service() {
         background.scheduleWithFixedDelay({
             // Kare sayacıyla "oyunun kendi altyazısını açın" ipucu da güncellenir (SubtitleOffTip; GitHub #503, #566).
             session?.let { source -> LiveState.update {
-                if (youtube) it.copy(framesReceived = youtubeCapturedFrames(),
+                if (youtube) it.copy(framesReceived = source.framesReceived,
                     youtubeOcrSubmitted = youtubeOcrSubmitted.get(), youtubeOcrRead = youtubeOcrRead.get())
                 else it.withFrames(source.framesReceived, System.currentTimeMillis())
             } }
@@ -2564,25 +2537,23 @@ class TranslationService : Service() {
     override fun onDestroy() {
         synchronized(lifecycle) { destroyed = true }
         if (youtube) {
-            youtubeCleanup { session?.dispose() }
-            youtubeCleanup { flushYoutube() }
+            session?.dispose()
+            flushYoutube()
             FramePreview.clear()
         }
         rapidFrames.clear()
         addressWatcher?.stop()
         addressWatcher = null
         Services.onLocalPacksChanged = null
-        youtubeCleanup {
-            Services.dubberIfCreated?.let { dubber ->
-                dubber.professional.stop("Canlı çeviri/Remote Play oturumu kapandı; ücretli seslendirme durduruldu.")
-                dubber.stop()
-            }
+        Services.dubberIfCreated?.let { dubber ->
+            dubber.professional.stop("Canlı çeviri/Remote Play oturumu kapandı; ücretli seslendirme durduruldu.")
+            dubber.stop()
         }
         Services.dubberIfCreated?.server = null
         if (startedAt > 0) settings.lastSessionMs = System.currentTimeMillis() - startedAt
         if (startedAt > 0) Telemetry.event(Telemetry.SESSION_STOP, "seconds" to (System.currentTimeMillis() - startedAt) / 1000,
             "pack_lines" to (pipeline?.packHits ?: 0), "lines" to LiveState.status.value.recent.size)
-        youtubeCleanup { releaseParts() }
+        releaseParts()
         background.shutdownNow()
         ocr.shutdownNow()
         regionWork.shutdownNow()
@@ -2603,7 +2574,7 @@ class TranslationService : Service() {
         wifiLocks.forEach { lock -> runCatching { if (lock.isHeld) lock.release() } }
         wifiLocks = emptyList()
         tvReconnectTimer?.cancel(false)
-        LiveState.update { it.copy(running = false, youtube = false, youtubePaused = false, youtubeCaptureStarted = false, youtubeCaptureIssue = null, phase = "", streaming = false, framesSince = null, subtitleOffTip = false, tvOpenProblem = null, tvReconnecting = false, tvLostWhileAway = false, current = "", previous = "", regions = emptyList(), screen = emptyList(), screenState = LiveStatus.ScreenState.IDLE) }
+        LiveState.update { it.copy(running = false, youtube = false, youtubePaused = false, youtubeCaptureIssue = null, phase = "", streaming = false, framesSince = null, subtitleOffTip = false, tvOpenProblem = null, tvReconnecting = false, tvLostWhileAway = false, current = "", previous = "", regions = emptyList(), screen = emptyList(), screenState = LiveStatus.ScreenState.IDLE) }
         TvAwayAlert.reset(this)
         // Çeviri izi durdurma işi bittikten sonra silinir (önceden onDestroy'un başındaydı): durdurma sırasında çöken
         // süreç açılışta "önceki oturum beklenmedik bitti" olarak raporlanır (CS-K8SY6V; iPhone SessionHealth.stopping).

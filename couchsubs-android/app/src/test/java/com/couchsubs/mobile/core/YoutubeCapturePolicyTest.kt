@@ -13,6 +13,14 @@ class YoutubeCapturePolicyTest {
         TextLine(row, TextBox(0.14, .44 + index * .16, .86, .58 + index * .16), confidence = .99f)
     })
 
+    @Test fun playerControlsUseUnicodeWordBoundaries() {
+        val gate = YoutubeSubtitleGate()
+        assertTrue(gate.isPlayerChrome(caption("Skip ad!")))
+        assertTrue(gate.isPlayerChrome(caption("AYARLAR:")))
+        assertFalse(gate.isPlayerChrome(caption("Ayarlarımız doğru.")))
+        assertFalse(gate.isPlayerChrome(caption("Settings2 is our test name.")))
+    }
+
     @Test fun acceptsRealVideoUrlsAndRejectsRedirectsOrOtherHosts() {
         val canonical = "https://www.youtube.com/watch?v=AbCdef01_xY"
         for (input in listOf(canonical, "https://youtu.be/AbCdef01_xY?si=test", " https://youtube.com/shorts/AbCdef01_xY ")) {

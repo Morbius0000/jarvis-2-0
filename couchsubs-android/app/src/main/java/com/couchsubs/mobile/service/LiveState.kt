@@ -97,7 +97,6 @@ data class LiveStatus(
     val profilesVersion: Int = 0,
     val youtube: Boolean = false,
     val youtubePaused: Boolean = false,
-    val youtubeCaptureStarted: Boolean = false,
     val youtubeOcrSubmitted: Long = 0,
     val youtubeOcrRead: Long = 0,
     val youtubeCaptureIssue: String? = null,

@@ -96,8 +96,9 @@ internal object YoutubeCaptureSize {
 }
 
 internal class YoutubeSubtitleGate {
+    // Android ICU rejects the JVM-only (?U) flag. Use an explicit Unicode word boundary.
     private val blocked = Regex(
-        """(?U)^(?:ads?\b|advertisement\b|reklam\b|sponsored\b|sponsorlu\b|skip (?:ads?|trial)\b|reklamı atla\b|visit advertiser\b|siteyi ziyaret et\b|video will play after|video reklamdan sonra|playback speed|oynatma hızı|autoplay|otomatik oynat|closed captions|altyazılar|more videos|diğer videolar|like and subscribe|beğen ve abone ol|next video|sonraki video|quality|kalite|settings|ayarlar|full screen|tam ekran)\b""",
+        """^(?:ads?|advertisement|reklam|sponsored|sponsorlu|skip (?:ads?|trial)|reklamı atla|visit advertiser|siteyi ziyaret et|video will play after|video reklamdan sonra|playback speed|oynatma hızı|autoplay|otomatik oynat|closed captions|altyazılar|more videos|diğer videolar|like and subscribe|beğen ve abone ol|next video|sonraki video|quality|kalite|settings|ayarlar|full screen|tam ekran)(?![\p{L}\p{M}\p{Nl}\p{Nd}\p{Pc}\u200C\u200D])""",
         RegexOption.IGNORE_CASE,
     )
     private val timestamp = Regex("""\b\d{1,2}:\d{2}(?::\d{2})?\b""")

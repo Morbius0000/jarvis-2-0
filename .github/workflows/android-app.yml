@@ -120,9 +120,9 @@ jobs:
       - name: Collect emulator startup diagnostics
         if: always()
         run: |
-          timeout 15 adb logcat -d -s AndroidRuntime YoutubeFrameSource CouchSubsService > "$RUNNER_TEMP/jarvis-emulator-logcat.txt" || true
+          timeout 15 adb logcat -d -v brief -s AndroidRuntime YoutubeFrameSource CouchSubsService > "$RUNNER_TEMP/jarvis-emulator-logcat.txt" || true
           if grep -Fq 'FATAL EXCEPTION' "$RUNNER_TEMP/jarvis-emulator-logcat.txt"; then
-            details=$(grep 'AndroidRuntime' "$RUNNER_TEMP/jarvis-emulator-logcat.txt" | tail -n 24 | cut -d: -f5- | paste -sd ' ' | cut -c1-1900)
+            details=$(grep 'AndroidRuntime' "$RUNNER_TEMP/jarvis-emulator-logcat.txt" | tail -n 24 | sed -E 's/^[^:]*: *//' | paste -sd ' ' | cut -c1-1900)
             echo "::error::Emulator AndroidRuntime crash. $details"
           fi
       - uses: actions/upload-artifact@v4

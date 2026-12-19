@@ -24,14 +24,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleOwner
 import com.couchsubs.mobile.R
 import com.couchsubs.mobile.Services
 import com.couchsubs.mobile.core.CropRegion
 import com.couchsubs.mobile.core.YoutubeVideoLink
 import com.couchsubs.mobile.remoteplay.YoutubePlaybackAccess
-import com.couchsubs.mobile.remoteplay.YoutubeStartupLog
 import com.couchsubs.mobile.service.LiveStatus
 import com.couchsubs.mobile.service.TranslationService
 
@@ -44,8 +41,6 @@ internal fun YoutubeScreen(status: LiveStatus, onBack: () -> Unit, onVoiceSettin
     val crop = CropRegion(cropValues[0], cropValues[1], cropValues[2], cropValues[3])
     val canonical = YoutubeVideoLink.canonical(url)
     var error by rememberSaveable { mutableStateOf<Int?>(null) }
-    var consentPending by rememberSaveable { mutableStateOf(false) }
-    var playerPending by rememberSaveable { mutableStateOf(false) }
     var access by rememberSaveable { mutableStateOf(YoutubePlaybackAccess.granted(context)) }
     val active = status.running && status.youtube
     val busy = status.running && !status.youtube
@@ -54,42 +49,18 @@ internal fun YoutubeScreen(status: LiveStatus, onBack: () -> Unit, onVoiceSettin
         val link = canonical ?: return false
         return runCatching {
             context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link)).setPackage(player))
-        }.onFailure {
-            YoutubeStartupLog.record(context, YoutubeStartupLog.Stage.PLAYER_LAUNCH, it)
-            error = R.string.youtube_player_unavailable
-        }.isSuccess
+        }.isSuccess.also { if (!it) error = R.string.youtube_player_unavailable }
     }
 
     val projection = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        consentPending = false
         val data = result.data
         if (result.resultCode != Activity.RESULT_OK || data == null) {
-            YoutubeStartupLog.record(context, YoutubeStartupLog.Stage.CONSENT_DENIED)
             error = R.string.youtube_permission_cancelled
         } else {
-            YoutubeStartupLog.record(context, YoutubeStartupLog.Stage.CONSENT_GRANTED)
-            val started = runCatching { TranslationService.startYoutube(context, data, player, crop) }
-                .onFailure { YoutubeStartupLog.record(context, YoutubeStartupLog.Stage.START_SERVICE, it) }
-            if (started.getOrNull() == true) playerPending = true
-            else error = if (started.isFailure) R.string.youtube_projection_failed else R.string.youtube_busy
+            val started = runCatching { TranslationService.startYoutube(context, data, player, crop) }.getOrDefault(false)
+            if (!started) error = R.string.youtube_busy
+            else if (!launchVideo()) TranslationService.stop(context)
         }
-    }
-    LaunchedEffect(status.youtubeCaptureStarted, status.error, playerPending) {
-        if (!playerPending) return@LaunchedEffect
-        if (status.youtubeCaptureStarted) {
-            playerPending = false
-            // The system picker can bring the selected app to the foreground itself.
-            val host = context.findActivity() as? LifecycleOwner
-            if (host?.lifecycle?.currentState?.isAtLeast(Lifecycle.State.RESUMED) == true && !launchVideo())
-                TranslationService.stop(context)
-        } else if (!status.running && status.error != null) playerPending = false
-    }
-    val exportStartup = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
-        if (uri != null) runCatching {
-            checkNotNull(context.contentResolver.openOutputStream(uri)).bufferedWriter().use {
-                it.write(YoutubeStartupLog.read(context))
-            }
-        }.onFailure { error = R.string.youtube_log_export_failed }
     }
     val accessSettings = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         access = YoutubePlaybackAccess.granted(context)
@@ -109,9 +80,6 @@ internal fun YoutubeScreen(status: LiveStatus, onBack: () -> Unit, onVoiceSettin
         }
         error?.let { Text(stringResource(it)) }
         status.error?.let { Text(it) }
-        SecondaryButton(stringResource(R.string.youtube_export_startup), Modifier.fillMaxWidth()) {
-            exportStartup.launch("jarvis-youtube-startup.txt")
-        }
         if (!active) {
             OutlinedTextField(value = url, onValueChange = { url = it; error = null }, singleLine = true,
                 label = { Text(stringResource(R.string.youtube_link)) }, modifier = Modifier.fillMaxWidth())
@@ -140,18 +108,10 @@ internal fun YoutubeScreen(status: LiveStatus, onBack: () -> Unit, onVoiceSettin
                 Text(stringResource(R.string.youtube_voice_setup))
                 SecondaryButton(stringResource(R.string.settings), Modifier.fillMaxWidth(), onClick = onVoiceSettings)
             }
-            PrimaryButton(stringResource(R.string.youtube_start), Modifier.fillMaxWidth(), enabled = canonical != null && !consentPending && !playerPending) {
+            PrimaryButton(stringResource(R.string.youtube_start), Modifier.fillMaxWidth(), enabled = canonical != null) {
                 error = null
-                consentPending = true
-                YoutubeStartupLog.record(context, YoutubeStartupLog.Stage.CONSENT_PROMPT, reset = true)
-                runCatching {
-                    val manager = context.getSystemService(MediaProjectionManager::class.java)
-                    projection.launch(manager.createScreenCaptureIntent())
-                }.onFailure {
-                    consentPending = false
-                    YoutubeStartupLog.record(context, YoutubeStartupLog.Stage.CONSENT_PROMPT, it)
-                    error = R.string.youtube_projection_failed
-                }
+                val manager = context.getSystemService(MediaProjectionManager::class.java)
+                projection.launch(manager.createScreenCaptureIntent())
             }
         } else {
             Text(if (status.youtubePaused) stringResource(R.string.youtube_paused) else status.phase)

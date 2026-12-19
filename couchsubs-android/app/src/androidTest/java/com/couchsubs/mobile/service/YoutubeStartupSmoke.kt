@@ -61,7 +61,7 @@ class YoutubeStartupSmoke : Instrumentation() {
         await("active foreground screen capture with ImageReader frames", 45_000) {
             val status = LiveState.status.value
             check(status.running || status.error == null) { status.error.orEmpty() }
-            status.running && status.youtube && status.youtubeCaptureStarted && activity.capturedFrames() > 0
+            status.running && status.youtube && activity.capturedFrames() > 0
         }
     }
 
