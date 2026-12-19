@@ -18,6 +18,10 @@ class VideoFrame(
      * adımları ve düzlem düzeni. Yerel çözücüde null ([colorFormat] yazılır).
      */
     val source: String? = null,
+    /** A screen-capture frame may convert only the requested rectangle while the image is open. */
+    val copyLumaRegion: ((left: Int, top: Int, width: Int, height: Int, output: ByteArray) -> Boolean)? = null,
+    val observedAt: Long? = null,
+    val captureNanos: Long = 0,
 )
 
 /**

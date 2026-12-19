@@ -67,13 +67,14 @@ internal class YoutubePlaybackGate {
 /** Real RGBA rows can carry alignment padding, especially after an orientation change. */
 internal object YoutubeLuma {
     fun copy(pixels: java.nio.ByteBuffer, width: Int, height: Int, rowStride: Int, pixelStride: Int,
-             output: ByteArray): Boolean {
-        if (width <= 0 || height <= 0 || pixelStride < 4 || width.toLong() * height > output.size) return false
-        val rowBytes = (width - 1L) * pixelStride + 3
-        val base = pixels.position()
+             output: ByteArray, left: Int = 0, top: Int = 0): Boolean {
+        if (width <= 0 || height <= 0 || left < 0 || top < 0 ||
+            pixelStride < 4 || width.toLong() * height > output.size) return false
+        val rowBytes = (left.toLong() + width - 1) * pixelStride + 3
+        val base = pixels.position() + top.toLong() * rowStride
         if (rowStride < rowBytes || base + (height - 1L) * rowStride + rowBytes > pixels.limit()) return false
         for (row in 0 until height) {
-            var at = base + row * rowStride
+            var at = (base + row.toLong() * rowStride + left.toLong() * pixelStride).toInt()
             for (column in 0 until width) {
                 val r = pixels.get(at).toInt() and 255
                 val g = pixels.get(at + 1).toInt() and 255

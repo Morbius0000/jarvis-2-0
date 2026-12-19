@@ -234,6 +234,7 @@ internal class YoutubeFrameSource(
 
     private fun onImage(source: ImageReader) {
         if (closed.get() || source !== reader) return
+        val captureStart = System.nanoTime()
         val image = try {
             source.acquireLatestImage()
         } catch (error: RuntimeException) {
@@ -241,6 +242,8 @@ internal class YoutubeFrameSource(
             pollPlayback(force = true)
             return
         } ?: return
+        val observed = com.couchsubs.mobile.core.monotonicClock()
+        val acquisitionNanos = System.nanoTime() - captureStart
         image.use {
             count.incrementAndGet()
             val now = SystemClock.elapsedRealtime()
@@ -252,7 +255,7 @@ internal class YoutubeFrameSource(
             val preview = now - lastPreview >= maxOf(250L, interval)
             if (!sample && !preview) return
 
-            val frame = luminance(it)
+            val frame = luminance(it, preview, observed, acquisitionNanos)
             if (frame == null) {
                 invalidImage = true
                 pollPlayback(force = true)
@@ -280,13 +283,24 @@ internal class YoutubeFrameSource(
         }
     }
 
-    private fun luminance(image: Image): VideoFrame? {
+    private val emptyLuma = ByteBuffer.allocate(0)
+
+    private fun luminance(image: Image, full: Boolean, observed: Long, acquisitionNanos: Long): VideoFrame? {
+        val conversionStarted = System.nanoTime()
         val plane = image.planes.firstOrNull() ?: return null
         val w = image.width
         val h = image.height
+        if (!full) {
+            return VideoFrame(emptyLuma, w, h, w, source = "YouTube", observedAt = observed,
+                captureNanos = acquisitionNanos + System.nanoTime() - conversionStarted,
+                copyLumaRegion = { left, top, width, height, output ->
+                    YoutubeLuma.copy(plane.buffer, width, height, plane.rowStride, plane.pixelStride, output, left, top)
+                })
+        }
         val buffer = gray?.takeIf { it.capacity() == w * h } ?: ByteBuffer.allocate(w * h).also { gray = it }
         if (!YoutubeLuma.copy(plane.buffer, w, h, plane.rowStride, plane.pixelStride, buffer.array())) return null
-        return VideoFrame(buffer, w, h, w, source = "YouTube")
+        return VideoFrame(buffer, w, h, w, source = "YouTube", observedAt = observed,
+            captureNanos = acquisitionNanos + System.nanoTime() - conversionStarted)
     }
 
     private fun fail(stage: Failure, error: Throwable) {

@@ -86,6 +86,11 @@ class YoutubeCapturePolicyTest {
             assertTrue(YoutubeLuma.copy(rgba, width, height, rowStride, 4, y))
             assertEquals(8, rgba.position())
             assertEquals((width - 1 + (height - 1) * 2).toByte(), y.last())
+            val roi = ByteArray(8 * 8)
+            assertTrue(YoutubeLuma.copy(rgba, 8, 8, rowStride, 4, roi, left = 6, top = 10))
+            val expected = ByteArray(roi.size) { i -> y[(10 + i / 8) * width + 6 + i % 8] }
+            assertArrayEquals(expected, roi)
+            assertFalse(YoutubeLuma.copy(rgba, 8, 8, rowStride, 4, roi, left = width + 4))
             val signature = SubtitleFrameIdentity.of(y, width, height)
             assertNotNull(signature)
             rgba.limit(rgba.limit() - 32)

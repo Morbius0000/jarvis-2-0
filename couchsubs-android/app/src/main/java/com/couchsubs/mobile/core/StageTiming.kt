@@ -7,8 +7,8 @@ package com.couchsubs.mobile.core
  * (beta.103: "telefon mesajları yavaş, altyazı gecikiyor"). Mac/iPhone StageTiming.swift ve Windows StageTiming.cs aynı
  * biçim.
  */
-class StageTiming(private val periodMs: Long = PERIOD_MS) {
-    private class Stat(var count: Int = 0, var totalNanos: Long = 0, var maxNanos: Long = 0)
+class StageTiming(private val periodMs: Long = PERIOD_MS, private val percentiles: Boolean = false) {
+    private class Stat(val samples: LongArray?, var count: Int = 0, var totalNanos: Long = 0, var maxNanos: Long = 0)
 
     private val stats = LinkedHashMap<String, Stat>()
     private var since: Long? = null
@@ -16,7 +16,8 @@ class StageTiming(private val periodMs: Long = PERIOD_MS) {
     /** [stage] bir kez [nanos] sürdü. */
     @Synchronized
     fun add(stage: String, nanos: Long) {
-        val stat = stats.getOrPut(stage) { Stat() }
+        val stat = stats.getOrPut(stage) { Stat(if (percentiles) LongArray(512) else null) }
+        stat.samples?.let { it[stat.count % it.size] = maxOf(0L, nanos) }
         stat.count++
         stat.totalNanos += maxOf(0L, nanos)
         stat.maxNanos = maxOf(stat.maxNanos, nanos)
@@ -44,7 +45,13 @@ class StageTiming(private val periodMs: Long = PERIOD_MS) {
         if (now >= start && now - start < periodMs) return null
         since = now
         if (stats.isEmpty()) return null
-        val line = format((now - start).coerceAtLeast(0), stats.map { (stage, s) -> Triple(stage, s.count, s.totalNanos to s.maxNanos) })
+        val span = (now - start).coerceAtLeast(0)
+        val line = if (percentiles) "JARVIS gecikme (${span / 1000} sn): " + stats.entries.joinToString("; ") { (stage, stat) ->
+            val samples = checkNotNull(stat.samples)
+            val count = minOf(stat.count, samples.size)
+            val sorted = samples.copyOf(count).apply { sort() }
+            "$stage n=$count P50=${ms(sorted[(count * 50 + 99) / 100 - 1])} P95=${ms(sorted[(count * 95 + 99) / 100 - 1])} ms"
+        } else format(span, stats.map { (stage, s) -> Triple(stage, s.count, s.totalNanos to s.maxNanos) })
         stats.clear()
         return line
     }

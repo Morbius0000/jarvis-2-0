@@ -23,13 +23,15 @@ import org.json.JSONObject
  */
 internal class MultiDialogueSocket(
     client: OkHttpClient, endpoint: String, private val secret: String, private val model: String,
+    private val transportMetric: (String, Long) -> Unit = { _, _ -> },
 ) {
     private val lock = Any()
     private val ready = CountDownLatch(1)
     private var closed = false
     private var opened = false
     private var failureMessage: String? = null
-    private var lastUsed = System.nanoTime()
+    private val socketStartedAt = System.nanoTime()
+    private var lastUsed = socketStartedAt
     private var active: Job? = null
 
     private class Job(onPcm: (ByteArray) -> Unit) {
@@ -38,6 +40,7 @@ internal class MultiDialogueSocket(
         val done = CountDownLatch(1)
         var submitted = false
         var firstAt: Long? = null
+        var sentAt: Long? = null
         var result: Result<ByteArray>? = null
     }
 
@@ -58,7 +61,10 @@ internal class MultiDialogueSocket(
             .header("xi-api-key", secret).build(),
         object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) = synchronized(lock) {
-                if (closed) webSocket.cancel() else opened = true
+                if (closed) webSocket.cancel() else {
+                    opened = true
+                    transportMetric("WebSocket kalıcı açılış", System.nanoTime() - socketStartedAt)
+                }
                 ready.countDown()
             }
 
@@ -77,7 +83,11 @@ internal class MultiDialogueSocket(
                             throw VoiceFailure("ElevenLabs Multi-Context ses kimliği eşleşmedi.")
                         }
                         val pcm = job.frames.receive(text)
-                        if (job.firstAt == null && job.frames.hasAudio) job.firstAt = System.nanoTime()
+                        if (job.firstAt == null && job.frames.hasAudio) {
+                            val first = System.nanoTime()
+                            job.firstAt = first
+                            job.sentAt?.let { transportMetric("metinden ilk PCM", first - it) }
+                        }
                         if (pcm != null) {
                             job.result = Result.success(pcm)
                             job.done.countDown()
@@ -142,6 +152,7 @@ internal class MultiDialogueSocket(
             dispose()
             throw VoiceFailure("ElevenLabs Multi-Context bağlantı zaman aşımı.", beforeText = true)
         }
+        transportMetric("WebSocket kalıcı hazır olma beklemesi", System.nanoTime() - started)
         synchronized(lock) {
             if (closed || !opened || active != null || !stillNeeded()) {
                 throw VoiceFailure(failureMessage ?: "ElevenLabs Multi-Context bağlantısı hazır değil; ücretli metin gönderilmedi.", beforeText = true)
@@ -158,6 +169,7 @@ internal class MultiDialogueSocket(
                     socket.cancel()
                 } else {
                     job.submitted = true
+                    job.sentAt = System.nanoTime()
                     if (!send(JSONObject().put("close_context", true))) {
                         finishError("ElevenLabs Multi-Context kapanış isteği gönderilemedi.")
                         socket.cancel()

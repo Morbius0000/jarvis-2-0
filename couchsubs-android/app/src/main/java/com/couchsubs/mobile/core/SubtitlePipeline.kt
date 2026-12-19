@@ -459,6 +459,9 @@ class SubtitlePipeline(
      */
     @Volatile var holdReadings = false
     @Volatile var rapidDubbingQueue: () -> Boolean = { false }
+    @Volatile internal var dubbingLatency: (() -> StageTiming)? = null
+    @Volatile internal var onPrepareSpeech: ((List<SpokenLine>) -> Unit)? = null
+    @Volatile internal var onSpeechDrop: ((String, Int) -> Unit)? = null
     @Volatile var onDubbingTranslationDrop: ((Int) -> Unit)? = null
     /**
      * "Yalnızca Oyun Paketi" (#1431, [PackOnlyMode]): pakette eşleşmeyen okuma motora gitmez, bekletilmez; ekrandaki
@@ -744,8 +747,11 @@ class SubtitlePipeline(
                     val source = action.text!!
                     val wait = maxOf(waiting.wait, waitFor(source))
                     if (findPack(source) != null) {
-                        // Pakette bulundu: bekleyen okuma çevrilmez, bu okuma her zamanki yoldan gider.
-                        held = null
+                        // Preserve a distinct clean dialogue line when the next line comes from the game pack.
+                        if (liveSpeechEnabled() && !Rereads.discards(waiting.source) &&
+                            !Rereads.related(source, waiting.source) && SubtitleStabilizer.endsSentence(waiting.source)) {
+                            flushed = flushHeld()
+                        } else held = null
                     } else if (TextMatch.addsMeaning(source, waiting.source) &&
                         TextMatch.isSimilar(TextMatch.normalize(source), TextMatch.normalize(waiting.source))) {
                         // Olumsuzluk/sayı düzeltmesi bekleyenin yerini alır; yanlış ilk okuma çevrilmez.
@@ -1016,7 +1022,7 @@ class SubtitlePipeline(
         val hasWaiting = waiting.any { it.session == session && !it.superseded && !it.abandoned && !late(it) }
         if (!replaced && !hasWaiting) return
         current.abandoned = true
-        if (current.liveSpeech || rapidDubbingQueue()) onDubbingTranslationDrop?.invoke(1)
+        if (current.liveSpeech || rapidDubbingQueue()) speechDrop("Ekran için geç kalan çeviri")
         worker?.interrupt()
     }
 
@@ -1145,6 +1151,10 @@ class SubtitlePipeline(
         if (rejectsImplausible(source)) return null
         speakerLabels.learn(source)
         val request = Request(source, ++lastRequested, box, session, capturedAt, ocrMs, firstSeenAt, now(), liveSpeechEnabled())
+        if (request.liveSpeech) {
+            dubbingLatency?.invoke()?.add("ilk görünümden metin onayına",
+                (request.enqueuedAt - speechTime(request)).coerceAtLeast(0) * 1_000_000)
+        }
         lineOnScreen = request.number
         val shown = lastSent
         if (shown != null && shown.at > lastClearAt && now() - shown.at < LateReply.WITHIN_MS) {
@@ -1174,7 +1184,10 @@ class SubtitlePipeline(
         }
         // Yalnız ünlemden oluşan satır ("Hey!", "Oh.", "Lucia: Uh...") motora ve pakete gitmez: aslı gösterilir (#1576).
         if (Interjection.isOnly(source)) return showOriginal(request)
-        packMatch(request)?.let { return showPacked(request, it) }
+        val packStarted = System.nanoTime()
+        val packed = packMatch(request)
+        if (request.liveSpeech && packLookup != null) dubbingLatency?.invoke()?.add("dil paketi eşleşmesi", System.nanoTime() - packStarted)
+        packed?.let { return showPacked(request, it) }
         val missed = onPackMissed
         if (packOnly()) {
             lineOnScreen = null
@@ -1192,6 +1205,18 @@ class SubtitlePipeline(
         return missed?.let { callback -> { callback(source) } }
     }
 
+    private fun queuePrepared(request: Request, lines: List<SpokenLine>) {
+        request.preparedSpeech = lines
+        onPrepareSpeech?.invoke(lines)
+        if (inFlight == null) emitSpeech(request, lines) else queueRequest(request)
+    }
+
+    private fun speechDrop(reason: String, count: Int = 1) {
+        if (count <= 0) return
+        onSpeechDrop?.invoke(reason, count)
+        onDubbingTranslationDrop?.invoke(count)
+    }
+
     private fun queueRequest(request: Request) {
         val source = request.source
         val current = inFlight
@@ -1206,18 +1231,23 @@ class SubtitlePipeline(
                     SpokenLine.turns(source).size == SpokenLine.turns(it.source).size
                 else TextMatch.isRevision(source, it.source) && !TextMatch.isLooseGrowth(it.source, source)
             }
-            if (request.liveSpeech && before > waiting.size) onDubbingTranslationDrop?.invoke(before - waiting.size)
+            if (request.liveSpeech) speechDrop("Kaynak okuma tamamlandı", before - waiting.size)
+            val capacity = if (request.liveSpeech) LiveDubbingPolicy.PREPARATION_CAPACITY else if (rapidDubbingQueue()) 12 else MAX_WAITING
+            if (request.liveSpeech && waiting.size >= capacity) {
+                speechDrop("Çeviri kuyruğu dolu")
+                return
+            }
             waiting.add(request)
-            val capacity = if (request.liveSpeech || rapidDubbingQueue()) 12 else MAX_WAITING
             while (waiting.size > capacity) {
-                waiting.removeAt(0)
-                if (request.liveSpeech || rapidDubbingQueue()) onDubbingTranslationDrop?.invoke(1)
+                val removed = waiting.removeAt(0)
+                if (removed.liveSpeech || rapidDubbingQueue()) speechDrop("Çeviri kuyruğu dolu")
             }
             // Süren çeviri bu cümlenin yarım okumasınınsa (daktilo efekti) sonucu gösterilmez; tamamı sıradan çevrilir.
             if (!current.superseded && !current.abandoned && current.session == session &&
                 TextMatch.isLooseGrowth(source, current.source) &&
                 (!request.liveSpeech || SpokenLine.turns(source).size == SpokenLine.turns(current.source).size)) {
                 current.superseded = true
+                if (current.liveSpeech) speechDrop("Kaynak okuma tamamlandı")
             }
         }
     }
@@ -1304,8 +1334,7 @@ class SubtitlePipeline(
         settled.settle(source, request.box, target = !shouldSend, shown = shouldSend, time = now())
         if (!shouldSend) return null
         if (request.liveSpeech) {
-            request.preparedSpeech = SpokenLine.of(source, packed.text)
-            queueRequest(request)
+            queuePrepared(request, SpokenLine.of(source, packed.text))
         }
         lastShown = request.number
         send(translated, source, 15000, keptBox(request, packed), revisesShown(source))
@@ -1326,8 +1355,7 @@ class SubtitlePipeline(
         if (!request.liveSpeech) waiting.clear()
         val source = request.source
         if (request.liveSpeech && origin == NATIVE_TURKISH) {
-            request.preparedSpeech = SpokenLine.nativeTurkish(source)
-            queueRequest(request)
+            queuePrepared(request, SpokenLine.nativeTurkish(source))
         }
         val shownText = present(SpeakerPrefix.split(source)?.body ?: source, request)
         remember(request.number, source, shownText)
@@ -1382,7 +1410,7 @@ class SubtitlePipeline(
                     val allowed = synchronized(lock) { request.session == session &&
                         (!request.liveSpeech || !speechExpired(request, now())) }
                     if (allowed) translate(request)
-                    else if (request.liveSpeech) onDubbingTranslationDrop?.invoke(1)
+                    else if (request.liveSpeech) speechDrop("Çeviri başlamadan süre doldu veya oturum değişti")
                 } else synchronized(lock) {
                     emitSpeech(request, prepared)
                 }
@@ -1402,7 +1430,7 @@ class SubtitlePipeline(
                     if (remove && (it.liveSpeech || rapidDubbingQueue())) dropped++
                     remove
                 }
-                if (dropped > 0) onDubbingTranslationDrop?.invoke(dropped)
+                speechDrop("Çeviri beklerken süre doldu veya oturum değişti", dropped)
                 val next = if (waiting.isEmpty()) null else waiting.removeAt(0)
                 inFlight = next
                 if (next == null) return
@@ -1414,7 +1442,7 @@ class SubtitlePipeline(
     private fun emitSpeech(request: Request, lines: List<SpokenLine>) {
         if (request.session != session || request.superseded || request.abandoned || !liveSpeechEnabled()) return
         if (speechExpired(request, now())) {
-            onDubbingTranslationDrop?.invoke(1)
+            speechDrop("Seslendirmeye verilmeden süre doldu")
             return
         }
         val previous = lastSpoken
@@ -1434,7 +1462,13 @@ class SubtitlePipeline(
         if (sameAppearance && previousTurn != null && turn != null && previousTurn.speaker == turn.speaker &&
             (TextMatch.normalize(turn.turkish) == TextMatch.normalize(previousTurn.turkish) ||
                 TextMatch.isLooseGrowth(turn.turkish, previousTurn.turkish))) return
-        val speech = lines.drop(repeatedHead)
+        val speech = lines.drop(repeatedHead).let {
+            // A name can become legible while a prepared single turn waits behind translation.
+            val name = request.prefix?.name
+            if (name != null && it.size == 1 && it[0].speaker == null && turns.size == 1)
+                listOf(it[0].copy(speaker = name))
+            else it
+        }
         if (speech.isEmpty()) return
         onLiveSpeech?.invoke(speech, speechTime(request))
         lastSpoken = request
@@ -1448,6 +1482,7 @@ class SubtitlePipeline(
         request.prefix?.let { translator.noteSpeaker(it.name) }
         val started = now()
         request.startedAt = started
+        if (request.liveSpeech) dubbingLatency?.invoke()?.add("çeviri kuyruğu", (started - request.enqueuedAt) * 1_000_000)
         // Önbellekten mi, sözlükten mi geldi, hangi motor çevirdi: yalnız kaynak özeti için ([TranslationProbe]).
         val probe = TranslationProbe()
         TranslationProbe.current = probe
@@ -1476,6 +1511,7 @@ class SubtitlePipeline(
                     if (lastSent?.source == request.source) lastSent = null
                 }
             }
+            if (request.liveSpeech) speechDrop("Canlı çeviri başarısız")
             onTranslationResult?.invoke(error)
             return
         }
@@ -1484,6 +1520,7 @@ class SubtitlePipeline(
         onTranslationResult?.invoke(null)
         var translated: String
         val translationMs = maxOf(0, (now() - started).toInt())
+        if (request.liveSpeech) dubbingLatency?.invoke()?.add("çeviri başlangıcı → bitişi", translationMs * 1_000_000L)
         var total: Int? = null
         synchronized(lock) {
             if (request.session != session || request.abandoned) return
@@ -1541,6 +1578,7 @@ class SubtitlePipeline(
         lastCard = null
         lastSpoken = null
         lastClearAt = Long.MIN_VALUE
+        speechDrop("Oturum sıfırlandı", waiting.count { it.liveSpeech })
         waiting.clear()
         lastShownSource = null
         pairs.clear()

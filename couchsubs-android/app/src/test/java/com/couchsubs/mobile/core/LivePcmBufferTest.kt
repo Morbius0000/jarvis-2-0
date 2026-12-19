@@ -31,6 +31,16 @@ class LivePcmBufferTest {
         assertNull(stopped.read(0, 8))
     }
 
+    @Test fun playerReusesItsReadBufferWhenTheStreamGrows() {
+        val collected = ByteArray(4)
+        val b = LivePcmBuffer()
+        assertTrue(b.append(ByteArray(4095) { 7 }))
+        assertEquals(0, b.readInto(4094, collected))
+        assertTrue(b.append(byteArrayOf(8, 9, 10)))
+        assertEquals(4, b.readInto(4094, collected))
+        assertArrayEquals(byteArrayOf(7, 8, 9, 10), collected)
+    }
+
     @Test fun capacityIsEnforced() {
         val b = LivePcmBuffer(4)
         assertTrue(b.append(byteArrayOf(1, 2, 3, 4)))

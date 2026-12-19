@@ -67,6 +67,26 @@ class LiveSpeechPipelineTest {
         }
     }
 
+    @Test fun packedAudioCanPreloadWhileEightLiveLinesRetainTheirOrder() {
+        Replay().use { r ->
+            val lines = listOf("Hold the gate.", "Run to the boat!", "We need supplies.",
+                "Watch the rooftops.", "Stay in the shadows.", "Take the side entrance.",
+                "Nobody is following us.", "Get to higher ground.")
+            val prepared = mutableListOf<SpokenLine>()
+            r.pipeline.packLookup = { if (it == "Everything is ready.") PackMatch("Her şey hazır.") else null }
+            r.pipeline.onPrepareSpeech = { prepared.addAll(it) }
+            val release = r.blockWorker()
+            (lines + "Everything is ready.").forEach { r.frame(it, settle = false) }
+            assertEquals(listOf("Her şey hazır."), prepared.map { it.turkish })
+            assertTrue(r.spoken.isEmpty())
+            release.countDown()
+            r.flush()
+            assertEquals(lines, r.translated)
+            assertEquals((1..8).map { "Türkçe $it." } + "Her şey hazır.", r.spoken.map { it.turkish })
+            assertEquals(0, r.dropped)
+        }
+    }
+
     @Test fun lateSpeakerUpdatesDisplayWithoutRepeatingSpeech() {
         Replay().use { r ->
             r.frame("We need to go now.")

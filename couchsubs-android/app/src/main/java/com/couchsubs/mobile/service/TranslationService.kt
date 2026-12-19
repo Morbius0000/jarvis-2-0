@@ -1237,7 +1237,12 @@ class TranslationService : Service() {
                     server = this@TranslationService.server
                 }.speak(lines, settings.dubbingCast, settings.dubbingOutput, capturedAt)
             }
-            onDubbingTranslationDrop = { count -> Services.dubber.liveStats.translationDrop(count) }
+            dubbingLatency = { Services.dubber.latency }
+            onPrepareSpeech = { lines -> if (thermal < 2) Services.dubber.preload(lines) }
+            onSpeechDrop = { reason, count ->
+                Services.dubber.liveStats.translationDrop(count, reason)
+                Log.d(TAG, "JARVIS replik çıkarıldı ($count) — $reason")
+            }
             // "Yalnızca Oyun Paketi" (#1431): paketler bu oturumda açıksa ve ayar açıksa; deneme modunda kapalı (Mac ile aynı).
             packOnly = { !settings.nativeTurkishDubbing && packTitles != null && settings.usesPackOnlySubtitles }
             applyWaits(settings.misreadWaitMs, settings.partialWaitMs)
@@ -1389,6 +1394,7 @@ class TranslationService : Service() {
         }
 
         val onFrame: (com.couchsubs.mobile.remoteplay.VideoFrame) -> Unit = onFrame@{ frame ->
+            val captureClock = frame.observedAt ?: com.couchsubs.mobile.core.monotonicClock()
             val now = System.currentTimeMillis()
             val captureEpoch = youtubeEpoch
             if (youtube && (youtubePaused || youtubeUiVisible)) return@onFrame
@@ -1440,7 +1446,7 @@ class TranslationService : Service() {
             if (menuSender?.poll() == true) pipeline?.skipForMenu()
             // Telefon izleyicisi altyazı okumasından önce bakar: telefon açık değilken onun bu aralıktaki araması altyazı
             // hattının da sonucudur, telefon kare iş parçacığında ikinci kez aranmaz ([GamePhoneTracker.unaided], CS-5KWE5M).
-            offerGamePhone(frame)
+            if (!youtube) offerGamePhone(frame)
             // Sampling is independent of OCR availability. The actual recognizer keeps its
             // original serial and thermal cadence. Special GTA phone/card paths still use
             // the original live frame, because their metadata is frame-specific.
@@ -1451,11 +1457,10 @@ class TranslationService : Service() {
             val due = com.couchsubs.mobile.core.ReadPace.waitMs(now, lastRead.takeIf { it > 0 }, thermal,
                 live = settings.dubbingEnabled && settings.fastSubtitleDetection &&
                     ((settings.nativeTurkishDubbing && settings.extraDubbingOcrVerification) ||
-                        (settings.professionalDubbing && (settings.smartSubtitleOcr || settings.rapidDialogueCapture) && !demo))) == 0L
-            val captureClock = com.couchsubs.mobile.core.monotonicClock()
+                        (settings.professionalDubbing && (settings.smartSubtitleOcr || settings.rapidDialogueCapture) && !demo)),
+                rapid = recall && settings.fastSubtitleDetection) == 0L
             val recallKey = listOf(sourceGeneration, captureEpoch, area, frame.width, frame.height, reader, settings.sourceLanguage)
-            if (!recall) rapidFrames.clear()
-            else if (reading.get() || !due) {
+            fun offerRapidFrame() {
                 val offered = rapidFrames.offer(recallKey, captureClock) {
                     // Cap memory before allocation; copy only ROI (decoder reuses its buffer).
                     SubtitleReader.copyRegion(frame, area,
@@ -1463,9 +1468,11 @@ class TranslationService : Service() {
                 }
                 Services.dubber.liveStats.bufferOffer(offered.stored, offered.dropped)
             }
+            if (!recall) rapidFrames.clear()
+            else if (reading.get() || !due) offerRapidFrame()
             if (!reading.get() && due) {
                 // Karenin geldiği an: gecikme buradan TV'ye gidene kadar ölçülür (hattın saatiyle).
-                val capturedAt = com.couchsubs.mobile.core.monotonicClock()
+                val capturedAt = captureClock
                 // Karede GTA 6 telefonu açıksa ekranındaki satırlar altyazı değildir; telefon seyrek aranır, bulunan yer
                 // sonraki okumalara da geçerlidir (Mac, Windows: SubtitlePipeline.findsPhone). Yalnız GTA 6'da: başka oyunda
                 // (ya da karanlık sahnede) yanlış bulunan telefon alt şeritteki altyazıyı silmesin. Telefon ayarı kapalıyken de
@@ -1526,7 +1533,7 @@ class TranslationService : Service() {
                 // GTA 6'nın sağ alttaki bildirim kartı (gelen arama, mesaj) altyazı alanından bağımsız kendi yerinde çevrilir
                 // (NoticeCard, #1443): oyun GTA 6 iken ve ekran yazısı ya da telefon çevirisi açıkken. Kart araması kare
                 // arabelleği yeniden kullanıldığı için Y düzleminin küçük kopyasında yapılır (Mac/iPhone ve Windows aynı).
-                val cards = if (com.couchsubs.mobile.core.NoticeCard.enabled(true, playedGame, settings.autoScreenText, settings.readsGamePhone)) {
+                val cards = if (!youtube && com.couchsubs.mobile.core.NoticeCard.enabled(true, playedGame, settings.autoScreenText, settings.readsGamePhone)) {
                     val buffer = frame.buffer
                     val limit = buffer.capacity()
                     com.couchsubs.mobile.core.NoticeCard.grid(frame.width, frame.height) { x, y ->
@@ -1537,6 +1544,7 @@ class TranslationService : Service() {
                 val buffered = if (recall) rapidFrames.take(recallKey, captureClock) else null
                 if (buffered != null) Services.dubber.liveStats.bufferTake(buffered.sample != null, buffered.dropped)
                 val sample = buffered?.sample
+                if (sample != null) offerRapidFrame()
                 (sample?.value ?: SubtitleReader.copyRegion(frame, area))?.let { pixels ->
                     lastRead = now
                     reading.set(true)
@@ -1791,6 +1799,7 @@ class TranslationService : Service() {
      */
     private fun trimMemory(memoryMb: Long) {
         regionWatcher?.trimMemory()
+        Services.dubberIfCreated?.clearPreloaded()
         val line = com.couchsubs.mobile.core.MemoryGuard.line(memoryMb)
         Log.i(TAG, "sağlık: $line")
         Backend.breadcrumb("sağlık: $line")
@@ -2193,6 +2202,18 @@ class TranslationService : Service() {
                 activeReader.read(pixels)
             }
             val ocrMs = if (reused) lastOcrMs else (com.couchsubs.mobile.core.monotonicClock() - ocrStarted).toInt()
+            if (settings.dubbingEnabled && settings.professionalDubbing) {
+                val timing = Services.dubber.latency
+                timing.add("ROI yakalama", pixels.captureNanos)
+                if (!reused) {
+                    timing.add("ilk kareden OCR başlangıcına", (ocrStarted - capturedAt).coerceAtLeast(0) * 1_000_000)
+                    timing.add("OCR başlangıcı → bitişi", ocrMs * 1_000_000L)
+                }
+                timing.report(started)?.let {
+                    Log.i(TAG, it)
+                    com.couchsubs.mobile.translation.TranslationLog.note(it)
+                }
+            }
             if (smartRequested) {
                 Services.dubber.liveStats.smartOcr(reused)
                 if (smart && !reused) inkReuse.recordFresh(key, mask,

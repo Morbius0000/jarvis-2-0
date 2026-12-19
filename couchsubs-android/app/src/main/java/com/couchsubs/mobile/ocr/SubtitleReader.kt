@@ -21,6 +21,7 @@ class RegionPixels(
     val chroma: ByteArray? = null,
     /** Bölgenin karedeki sol üst köşesi (piksel). */
     val left: Int = 0, val top: Int = 0,
+    val captureNanos: Long = 0,
 ) {
     /** Kumanda simgelerinin kesileceği gri kare (NV21'in başı parlaklık düzlemidir; kopya alınmaz). */
     val gray: GrayFrame get() = GrayFrame(nv21, width, height)
@@ -68,6 +69,7 @@ class SubtitleReader(language: String = "en") : AutoCloseable {
          */
         fun copyRegion(frame: VideoFrame, region: CropRegion, reuse: RegionPixels? = null,
                        maxPixels: Int = Int.MAX_VALUE): RegionPixels? {
+            val started = System.nanoTime()
             val frameWidth = frame.width
             val frameHeight = frame.height
             if (frameWidth <= 0 || frameHeight <= 0 || frame.rowStride < frameWidth) return null
@@ -77,19 +79,24 @@ class SubtitleReader(language: String = "en") : AutoCloseable {
             val height = ((region.bottom - region.top) * frameHeight).toInt().coerceAtMost(frameHeight - top) and 1.inv()
             if (width < 16 || height < 16 || width.toLong() * height > maxPixels) return null
             // Yerel taraf arabelleği her karede yeniden yazar: konum ve sınır başkasının işini bozmasın diye kopya.
-            val buffer = frame.buffer.duplicate()
-            val rowStride = frame.rowStride
-            if ((top + height - 1).toLong() * rowStride + left + width > buffer.capacity()) return null
-            val out = reuse?.nv21?.takeIf { it.size == width * height * 3 / 2 } ?: ByteArray(width * height * 3 / 2)
-            var signature = 1125899906842597L
-            for (y in 0 until height) {
-                val base = y * width
-                buffer.position((top + y) * rowStride + left)
-                buffer.get(out, base, width)
-                // Kare değişmediyse yeniden okunmasın diye kaba bir imza (her 8. piksel).
-                if (y % 8 == 0) for (x in 0 until width step 8) signature = 31 * signature + (out[base + x].toInt() and 0xf0)
+            val out = reuse?.nv21?.takeIf { it.size == width * height * 3 / 2 }
+                ?: ByteArray(width * height * 3 / 2).apply { fill(128.toByte(), width * height) }
+            val copy = frame.copyLumaRegion
+            if (copy != null) {
+                if (!copy(left, top, width, height, out)) return null
+            } else {
+                val buffer = frame.buffer.duplicate()
+                val rowStride = frame.rowStride
+                if ((top + height - 1).toLong() * rowStride + left + width > buffer.limit()) return null
+                for (y in 0 until height) {
+                    buffer.position((top + y) * rowStride + left)
+                    buffer.get(out, y * width, width)
+                }
             }
-            java.util.Arrays.fill(out, width * height, out.size, 128.toByte())
+            var signature = 1125899906842597L
+            for (y in 0 until height step 8) {
+                for (x in 0 until width step 8) signature = 31 * signature + (out[y * width + x].toInt() and 0xf0)
+            }
             // Renk düzlemleri ayrı tutulur (yazı tanıma gri okur; renk yalnız stil içindir).
             val chroma = frame.chroma?.let { planes ->
                 val cw = width / 2
@@ -107,7 +114,8 @@ class SubtitleReader(language: String = "en") : AutoCloseable {
                     result
                 }
             }
-            return RegionPixels(out, width, height, signature, chroma, left, top)
+            return RegionPixels(out, width, height, signature, chroma, left, top,
+                frame.captureNanos + System.nanoTime() - started)
         }
     }
 

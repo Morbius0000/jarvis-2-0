@@ -306,6 +306,42 @@ class ElevenLabsVoiceTest {
         }
     }
 
+    @Test fun warmSocketCanUpgradeBeforeAnyTextOrCreditReservation() {
+        MockWebServer().use { server ->
+            server.enqueue(account())
+            val opened = CountDownLatch(1)
+            val closed = CountDownLatch(1)
+            val frames = AtomicInteger()
+            server.enqueue(MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+                override fun onMessage(ws: WebSocket, text: String) {
+                    frames.incrementAndGet()
+                }
+
+                override fun onClosing(ws: WebSocket, code: Int, reason: String) {
+                    ws.close(code, null)
+                    closed.countDown()
+                }
+            }))
+            val provider = ElevenLabsVoice({ "test-key" }, server.url("/").toString().trimEnd('/'),
+                useMultiContext = { true }, warmModel = { request.modelId },
+                transportMetric = { name, _ -> if (name == "WebSocket kalıcı açılış") opened.countDown() })
+            val writes = AtomicInteger()
+            val session = ProfessionalVoice(VoiceArchive(directory.newFolder()), provider, { false },
+                {
+                    writes.incrementAndGet()
+                    true
+                })
+            assertTrue(session.enable(100))
+            assertEquals("/v1/user", server.takeRequest(3, TimeUnit.SECONDS)?.path)
+            assertTrue(server.takeRequest(3, TimeUnit.SECONDS)?.path.orEmpty().contains("/multi-stream-input?"))
+            assertTrue(opened.await(3, TimeUnit.SECONDS))
+            session.stop()
+            assertTrue(closed.await(3, TimeUnit.SECONDS))
+            assertEquals(0, frames.get())
+            assertEquals(0, writes.get())
+        }
+    }
+
     @Test fun multiContextWrongIdNeverArchivesOrResends() {
         MockWebServer().use { server ->
             metadata(server)

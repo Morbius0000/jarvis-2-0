@@ -27,6 +27,8 @@ internal class ElevenLabsVoice(
     private val key: () -> String?,
     private val endpoint: String = "https://api.elevenlabs.io",
     private val useMultiContext: () -> Boolean = { false },
+    private val warmModel: () -> String? = { null },
+    private val transportMetric: (String, Long) -> Unit = { _, _ -> },
     private val timing: (firstAudioMs: Long, completeMs: Long) -> Unit = { _, _ -> },
 ) : ProfessionalVoiceProvider {
     private val client = OkHttpClient.Builder()
@@ -65,7 +67,14 @@ internal class ElevenLabsVoice(
         idleCloser.execute {
             val secret = key()?.takeIf { it.isNotBlank() } ?: return@execute
             if (sessionEpoch.get() != epoch) return@execute
-            runCatching { creditWindow.prime(secret, epoch, System.nanoTime()) { checkAccount(secret) } }
+            val available = runCatching {
+                creditWindow.prime(secret, epoch, System.nanoTime()) { checkAccount(secret) }
+            }.getOrNull() ?: return@execute
+            val model = warmModel()
+            if (available > 0 && sessionEpoch.get() == epoch && useMultiContext() && model == "eleven_v4_turbo") {
+                // Only upgrade. The quote and durable reservation still gate every context and text frame.
+                contextSocket(secret, model).also(::releaseLater)
+            }
         }
     }
     override fun endLiveSession() {
@@ -80,7 +89,7 @@ internal class ElevenLabsVoice(
     @Synchronized private fun contextSocket(secret: String, model: String): MultiDialogueSocket {
         reusable?.takeIf { it.matches(secret, model) }?.let { return it }
         reusable?.dispose()
-        return MultiDialogueSocket(client, endpoint, secret, model).also { reusable = it }
+        return MultiDialogueSocket(client, endpoint, secret, model, transportMetric).also { reusable = it }
     }
 
     private fun releaseLater(socket: MultiDialogueSocket) {
@@ -173,6 +182,7 @@ internal class ElevenLabsVoice(
         val lock = Any()
         var submitted = false
         var firstAt: Long? = null
+        var sentAt: Long? = null
         var result: Result<ByteArray>? = null
 
         fun fail(message: String) {
@@ -185,6 +195,7 @@ internal class ElevenLabsVoice(
 
         val listener = object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
+                transportMetric("WebSocket standart açılış", System.nanoTime() - startedAt)
                 synchronized(lock) {
                     if (result != null) return
                     if (!stillNeeded()) {
@@ -203,6 +214,7 @@ internal class ElevenLabsVoice(
                         return
                     }
                     submitted = true
+                    sentAt = System.nanoTime()
                     if (!webSocket.send(JSONObject().put("close_socket", true).toString())) {
                         fail("ElevenLabs kapanış isteği gönderilemedi.")
                     }
@@ -214,7 +226,11 @@ internal class ElevenLabsVoice(
                     if (result != null) return
                     try {
                         val pcm = dialogue.receive(text)
-                        if (firstAt == null && dialogue.hasAudio) firstAt = System.nanoTime()
+                        if (firstAt == null && dialogue.hasAudio) {
+                            val first = System.nanoTime()
+                            firstAt = first
+                            sentAt?.let { transportMetric("metinden ilk PCM", first - it) }
+                        }
                         if (pcm != null) {
                             result = Result.success(pcm)
                             done.countDown()

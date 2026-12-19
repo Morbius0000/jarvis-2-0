@@ -39,8 +39,15 @@ object ProfessionalVoiceProfiles {
 }
 
 /** Archive format v1 is canonical mono 16-bit PCM, 16 kHz. */
-class VoiceArchive(private val directory: File) {
-    fun read(request: VoiceRequest): ByteArray? = read(File(directory, "${request.archiveId}.wav"))
+class VoiceArchive(private val directory: File, private val lookupNanos: (Long) -> Unit = {}) {
+    fun read(request: VoiceRequest): ByteArray? {
+        val started = System.nanoTime()
+        try {
+            return read(File(directory, "${request.archiveId}.wav"))
+        } finally {
+            lookupNanos(System.nanoTime() - started)
+        }
+    }
 
     fun save(request: VoiceRequest, wav: ByteArray) = save("${request.archiveId}.wav", wav)
 

@@ -4,7 +4,7 @@ package com.couchsubs.mobile.core
 /** Bounded, thread-safe PCM handoff. Only complete 16-bit samples reach the player. */
 internal class LivePcmBuffer(private val capacity: Int = VoiceArchive.MAX_BYTES) {
     data class State(val size: Int, val finished: Boolean, val failed: Boolean)
-    private val pcm = ByteArray(capacity)
+    private var pcm = ByteArray(minOf(capacity, 4096))
     private var size = 0
     private var finished = false
     private var failed = false
@@ -16,6 +16,7 @@ internal class LivePcmBuffer(private val capacity: Int = VoiceArchive.MAX_BYTES)
             finished = true
             return false
         }
+        if (size + chunk.size > pcm.size) pcm = pcm.copyOf(minOf(capacity, maxOf(pcm.size * 2, size + chunk.size)))
         chunk.copyInto(pcm, size)
         size += chunk.size
         return true
@@ -26,6 +27,13 @@ internal class LivePcmBuffer(private val capacity: Int = VoiceArchive.MAX_BYTES)
     @Synchronized fun finish(success: Boolean) {
         if (!success || size < 2 || size % 2 != 0) failed = true
         finished = true
+    }
+
+    @Synchronized fun readInto(offset: Int, output: ByteArray): Int {
+        if (failed || offset < 0 || offset % 2 != 0 || offset > size) return 0
+        val count = minOf(size - offset, output.size) and -2
+        if (count > 0) pcm.copyInto(output, 0, offset, offset + count)
+        return count
     }
 
     @Synchronized fun read(offset: Int, maximum: Int): ByteArray? {

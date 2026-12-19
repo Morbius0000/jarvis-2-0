@@ -6,6 +6,8 @@ import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
 import android.media.MediaPlayer
+import android.media.MediaDataSource
+import android.media.AudioTimestamp
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.util.Log
@@ -15,6 +17,7 @@ import com.couchsubs.mobile.core.LivePcmBuffer
 import com.couchsubs.mobile.core.VoiceArchive
 import com.couchsubs.mobile.core.VoiceFailure
 import com.couchsubs.mobile.core.VoiceRequest
+import android.util.LruCache
 import com.couchsubs.mobile.core.DubbingOutput
 import com.couchsubs.mobile.core.DubbingVoice
 import com.couchsubs.mobile.core.SpokenLine
@@ -43,7 +46,13 @@ class PhoneDubber(context: Context) {
     private val appContext = context.applicationContext
     private val worker = Executors.newSingleThreadExecutor { Thread(it, "CouchSubs dubbing").apply { isDaemon = true } }
     val liveStats = LiveDubbingStats()
+    internal val latency = com.couchsubs.mobile.core.StageTiming(percentiles = true)
     private val voiceWorker = voiceQueue("JARVIS voice preparation", LiveDubbingPolicy.PREPARATION_CAPACITY)
+    private val preloadWorker = voiceQueue("JARVIS WAV preload", 16)
+    private val preloaded = object : LruCache<VoiceRequest, ByteArray>(3 * 1024 * 1024) {
+        override fun sizeOf(key: VoiceRequest, value: ByteArray) = value.size
+    }
+    private val preloading = java.util.concurrent.ConcurrentHashMap.newKeySet<VoiceRequest>()
     private val voicePlayer = voiceQueue("JARVIS voice playback", LiveDubbingPolicy.PLAYBACK_CAPACITY)
     fun liveQueueDepth(): Pair<Int, Int> = voiceWorker.queue.size to voicePlayer.queue.size
     private val speechIds = java.util.concurrent.atomic.AtomicLong()
@@ -58,11 +67,15 @@ class PhoneDubber(context: Context) {
     private val playerLock = Any()
     private val admissionLock = Any()
     private var player: MediaPlayer? = null
-    val voiceArchive = VoiceArchive(File(appContext.filesDir, "JarvisVoice/v1"))
+    val voiceArchive = VoiceArchive(File(appContext.filesDir, "JarvisVoice/v1")) { elapsed ->
+        latency.add("WAV disk eşleşmesi", elapsed)
+    }
     private val voiceBudget = appContext.getSharedPreferences("jarvis-voice-budget", Context.MODE_PRIVATE)
     private val elevenLabs = ElevenLabsVoice(
         { Services.settings.secrets.get("elevenlabs") },
         useMultiContext = { Services.settings.experimentalMultiContext },
+        warmModel = { Services.settings.professionalModel },
+        transportMetric = latency::add,
     ) { first, complete ->
         Log.d(TAG, "professional first_audio_ms=$first generation_ms=$complete")
     }
@@ -131,6 +144,31 @@ class PhoneDubber(context: Context) {
         }
     }
 
+    /** Local-only and bounded. Actual playback resolves the voice again using the accepted subtitle. */
+    internal fun preload(lines: List<SpokenLine>) {
+        for (line in lines) {
+            val request = Services.settings.professionalRequest(line) ?: continue
+            if (preloaded.get(request) != null || !preloading.add(request)) continue
+            val number = generation.get()
+            try {
+                preloadWorker.execute {
+                    try {
+                        if (generation.get() == number) {
+                            val wav = latency.measure("WAV ön yükleme") { voiceArchive.read(request) }
+                            synchronized(admissionLock) {
+                                if (wav != null && generation.get() == number) preloaded.put(request, wav)
+                            }
+                        }
+                    } finally { preloading.remove(request) }
+                }
+            } catch (_: RejectedExecutionException) {
+                preloading.remove(request)
+            }
+        }
+    }
+
+    internal fun clearPreloaded() = synchronized(admissionLock) { preloaded.evictAll() }
+
     private fun enqueueProfessional(lines: List<SpokenLine>, output: DubbingOutput, enqueuedAt: Long) {
         val number = generation.get()
         for (line in lines) {
@@ -142,6 +180,7 @@ class PhoneDubber(context: Context) {
                 professional.report("Karakter için ses ataması veya varsayılan Voice ID eksik.")
                 continue
             }
+            val queuedAt = System.nanoTime()
             val speechId = speechIds.incrementAndGet()
             // Rough estimate until finalized PCM supplies the actual duration.
             pendingSpeech[speechId] = (request.text.length * 65L).coerceIn(350L, 30_000L)
@@ -164,6 +203,7 @@ class PhoneDubber(context: Context) {
                             professional.report("TV ses bağlantısı hazır değil. Telefonda çalmayı seçin.")
                             return@execute
                         }
+                        latency.add("ses hazırlama kuyruğu", System.nanoTime() - queuedAt)
                         val started = android.os.SystemClock.elapsedRealtime()
                         val stream = if (output == DubbingOutput.PHONE) LivePcmBuffer() else null
                         var streamed = false
@@ -174,7 +214,9 @@ class PhoneDubber(context: Context) {
                                 return@synchronized false
                             }
                             try {
+                                val playbackQueuedAt = System.nanoTime()
                                 voicePlayer.execute {
+                                    latency.add("oynatma kuyruğu", System.nanoTime() - playbackQueuedAt)
                                     try {
                                         if (!active()) liveStats.skip("Oturum değişti.")
                                         else if (age() >= LiveDubbingPolicy.MAX_PLAYBACK_AGE_MS)
@@ -192,7 +234,11 @@ class PhoneDubber(context: Context) {
                         }
                         fun maySubmit() = !LiveDubbingPolicy.expired(age())
                         val wav = try {
-                            if (stream == null) professional.audio(request, ::active, ::maySubmit)
+                            val cached = latency.measure("WAV RAM eşleşmesi") { preloaded.get(request) }
+                            if (cached != null) {
+                                professional.report(null)
+                                cached
+                            } else if (stream == null) professional.audio(request, ::active, ::maySubmit)
                             else professional.streamAudio(request, onPcm = { chunk ->
                                 if (active() && stream.append(chunk) && !streamed && !rejected) {
                                     streamed = schedulePlayback { playLivePcm(number, stream, started, enqueuedAt, speechId) }
@@ -212,6 +258,9 @@ class PhoneDubber(context: Context) {
                         }
                         VoiceArchive.durationMs(wav)?.let { duration ->
                             pendingSpeech.computeIfPresent(speechId) { _, _ -> duration.toLong() }
+                        }
+                        synchronized(admissionLock) {
+                            if (active()) preloaded.put(request, wav)
                         }
                         liveStats.prepared()
                         if (!streamed && !rejected) schedulePlayback { playProfessional(number, wav, output, enqueuedAt, speechId) }
@@ -271,6 +320,7 @@ class PhoneDubber(context: Context) {
             voiceWorker.queue.drainTo(cancelled)
             voicePlayer.queue.drainTo(cancelled)
             pendingSpeech.clear()
+            preloaded.evictAll()
         }
         liveStats.skip("Oturum durduruldu; bekleyen işler iptal edildi.", cancelled.size)
         runCatching { tts.stop() }
@@ -305,21 +355,37 @@ class PhoneDubber(context: Context) {
                 .setTransferMode(AudioTrack.MODE_STREAM).build()
             track = audio
             check(audio.state == AudioTrack.STATE_INITIALIZED)
+            if (android.os.Build.VERSION.SDK_INT >= 31) runCatching {
+                audio.setStartThresholdInFrames(minOf(audio.bufferSizeInFrames, LIVE_PREBUFFER_BYTES / 2))
+            }
             var offset = 0
             var playing = false
+            var firstOutput = false
+            val timestamp = AudioTimestamp()
+            fun observeOutput() {
+                if (!firstOutput && audio.getTimestamp(timestamp) && timestamp.framePosition > 0) {
+                    val observed = System.nanoTime() - timestamp.nanoTime
+                    if (observed >= 0) {
+                        latency.add("PCM ilk kare çıkış zaman damgası", (monotonicClock() - enqueuedAt) * 1_000_000 - observed)
+                        firstOutput = true
+                    }
+                }
+            }
+            val data = ByteArray(4096)
             while (generation.get() == number) {
                 val state = stream.state()
                 if (state.failed) return false
-                val data = stream.read(offset, 4096)
-                if (data == null) {
+                if (playing) observeOutput()
+                val count = stream.readInto(offset, data)
+                if (count == 0) {
                     if (state.finished && offset == state.size) break
                     Thread.sleep(10)
                     continue
                 }
                 var at = 0
                 var lastWriteAt = android.os.SystemClock.elapsedRealtime()
-                while (at < data.size && generation.get() == number && !stream.state().failed) {
-                    val n = audio.write(data, at, data.size - at, AudioTrack.WRITE_NON_BLOCKING)
+                while (at < count && generation.get() == number && !stream.state().failed) {
+                    val n = audio.write(data, at, count - at, AudioTrack.WRITE_NON_BLOCKING)
                     check(n >= 0 && n % 2 == 0)
                     if (n == 0) {
                         if (android.os.SystemClock.elapsedRealtime() - lastWriteAt >= 2000L) return false
@@ -332,6 +398,7 @@ class PhoneDubber(context: Context) {
                     if (!playing) {
                         if (generation.get() != number || stream.state().failed) return false
                         audio.play()
+                        latency.add("PCM play çağrısı", (monotonicClock() - enqueuedAt) * 1_000_000)
                         val speed = adaptiveSpeed(enqueuedAt, speechId)
                         if (speed != 1f) runCatching {
                             audio.playbackParams = audio.playbackParams.setSpeed(speed).setPitch(1f)
@@ -346,7 +413,11 @@ class PhoneDubber(context: Context) {
                 val deadline = android.os.SystemClock.elapsedRealtime() + maxOf(2000L, bufferBytes * 1000L / (VoiceArchive.RATE * 2) + 1000L)
                 while (generation.get() == number && !stream.state().failed &&
                     (audio.playbackHeadPosition.toLong() and 0xffffffffL) < offset / 2L &&
-                    android.os.SystemClock.elapsedRealtime() < deadline) Thread.sleep(10)
+                    android.os.SystemClock.elapsedRealtime() < deadline) {
+                    observeOutput()
+                    Thread.sleep(5)
+                }
+                observeOutput()
             }
             return playing && generation.get() == number && !stream.state().failed &&
                 (audio.playbackHeadPosition.toLong() and 0xffffffffL) >= offset / 2L
@@ -373,15 +444,22 @@ class PhoneDubber(context: Context) {
             sleepUnlessStopped(number, duration + 250L)
             return generation.get() == number
         }
-        val file = runCatching { File.createTempFile("jarvis-voice-", ".wav", appContext.cacheDir) }.getOrNull() ?: run {
-            professional.report("Telefon ses için geçici dosya oluşturamadı.")
-            return false
+        val source = object : MediaDataSource() {
+            override fun getSize() = wav.size.toLong()
+            override fun readAt(position: Long, buffer: ByteArray, offset: Int, size: Int): Int {
+                if (size == 0) return 0
+                if (position !in 0L until wav.size.toLong()) return -1
+                val start = position.toInt()
+                val count = minOf(size, wav.size - start)
+                wav.copyInto(buffer, offset, start, start + count)
+                return count
+            }
+            override fun close() = Unit
         }
         var actualSpeed = 1f
         val finished = CountDownLatch(1)
         val success = java.util.concurrent.atomic.AtomicBoolean(false)
         try {
-            file.writeBytes(wav)
             synchronized(playerLock) {
                 if (generation.get() != number) return false
                 player = MediaPlayer().apply {
@@ -391,9 +469,10 @@ class PhoneDubber(context: Context) {
                 player?.apply {
                     setOnCompletionListener { success.set(true); finished.countDown() }
                     setOnErrorListener { _, _, _ -> finished.countDown(); true }
-                    setDataSource(file.path)
+                    setDataSource(source)
                     prepare()
                     start()
+                    enqueuedAt?.let { latency.add("WAV start çağrısı", (monotonicClock() - it) * 1_000_000) }
                     val speed = enqueuedAt?.let { adaptiveSpeed(it, speechId) } ?: (Services.settings.professionalPlaybackPercent / 100f)
                     if (speed != 1f) runCatching {
                         playbackParams = playbackParams.setSpeed(speed).setPitch(1f)
@@ -402,8 +481,19 @@ class PhoneDubber(context: Context) {
                 }
             }
             val deadline = android.os.SystemClock.elapsedRealtime() + (duration / actualSpeed).toLong() + 2500L
+            var firstOutput = false
             while (generation.get() == number && android.os.SystemClock.elapsedRealtime() < deadline) {
-                if (finished.await(50, TimeUnit.MILLISECONDS)) break
+                if (!firstOutput && enqueuedAt != null) {
+                    val timestamp = synchronized(playerLock) { runCatching { player?.timestamp }.getOrNull() }
+                    if (timestamp != null && timestamp.anchorMediaTimeUs > 0 && timestamp.mediaClockRate > 0) {
+                        val sinceAnchor = System.nanoTime() - timestamp.anchorSystemNanoTime
+                        if (sinceAnchor >= 0) {
+                            latency.add("WAV ilk medya zaman damgası", (monotonicClock() - enqueuedAt) * 1_000_000 - sinceAnchor)
+                            firstOutput = true
+                        }
+                    }
+                }
+                if (finished.await(if (firstOutput || enqueuedAt == null) 50 else 10, TimeUnit.MILLISECONDS)) break
             }
             return generation.get() == number && success.get()
         } catch (_: Exception) {
@@ -416,7 +506,7 @@ class PhoneDubber(context: Context) {
                     player = null
                 }
             }
-            file.delete()
+            source.close()
         }
     }
 

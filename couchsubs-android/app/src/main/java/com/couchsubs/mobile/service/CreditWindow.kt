@@ -27,8 +27,9 @@ internal class CreditWindow {
         return allowance
     }
 
-    @Synchronized fun prime(secret: String, session: Long, now: Long, refresh: () -> Long) {
-        if (key != secret || epoch != session) remaining(secret, session, now, refresh)
+    @Synchronized fun prime(secret: String, session: Long, now: Long, refresh: () -> Long): Long {
+        if (key != secret || epoch != session) return remaining(secret, session, now, refresh)
+        return allowance
     }
 
     @Synchronized fun debit(secret: String, session: Long, amount: Int): Boolean {

@@ -25,6 +25,16 @@ class StageTimingTest {
         assertEquals("aşama süreleri (30 sn): tur 1× ort 5,0 en çok 5,0 ms", timing.report(90_000))
     }
 
+    @Test fun reportsSeparateNearestRankPercentiles() {
+        val timing = StageTiming(1000, percentiles = true)
+        assertNull(timing.report(0))
+        repeat(20) { timing.add("OCR", (it + 1) * 1_000_000L) }
+        timing.add("PCM", 150_000_000)
+        assertEquals("JARVIS gecikme (1 sn): OCR n=20 P50=10,0 P95=19,0 ms; PCM n=1 P50=150,0 P95=150,0 ms",
+            timing.report(1000))
+        assertNull(timing.report(2000))
+    }
+
     @Test fun clockGoingBackReportsAndRestarts() {
         val timing = StageTiming(30_000)
         timing.report(100_000)
