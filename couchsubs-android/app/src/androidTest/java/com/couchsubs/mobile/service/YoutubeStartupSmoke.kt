@@ -60,6 +60,7 @@ class YoutubeStartupSmoke : Instrumentation() {
             check(!LiveState.status.value.running)
 
             requestAndShare(activity, "first approval")
+            editorReturnDoesNotRevokeProjection(activity)
             pauseAndSeek(activity)
             val before = activity.capturedFrames()
             runOnMainSync { activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE }
@@ -144,6 +145,24 @@ class YoutubeStartupSmoke : Instrumentation() {
         runOnMainSync { TranslationService.appReturned() }
     }
 
+    private fun editorReturnDoesNotRevokeProjection(activity: YoutubeStartupProbeActivity) {
+        // Real ImageReader/MediaProjection are kept alive; the probe exercises the production visibility hooks.
+        runOnMainSync { TranslationService.appReturned() }
+        await("projection retained while JARVIS editor is visible") {
+            val status = LiveState.status.value
+            status.youtube && status.youtubeProjectionReady &&
+                status.phase == targetContext.getString(R.string.youtube_return_to_player)
+        }
+        val before = activity.capturedFrames()
+        runOnMainSync {
+            TranslationService.youtubeRegion(com.couchsubs.mobile.core.CropRegion(.60, .96, .04, .96))
+            TranslationService.appLeft()
+        }
+        await("same projection captures again after returning to player") {
+            LiveState.status.value.youtubeProjectionReady && activity.capturedFrames() > before
+        }
+    }
+
     private fun requestAndShare(activity: YoutubeStartupProbeActivity, attempt: String) {
         await("test screen focused before $attempt") { activity.focused }
         runOnMainSync { activity.requestProjection() }
@@ -153,7 +172,7 @@ class YoutubeStartupSmoke : Instrumentation() {
             val status = LiveState.status.value
             // The optional translation model can fail to download and leave a notice from the
             // previous session. Use the current service and its own ImageReader as the test oracle.
-            status.running && status.youtube && activity.capturedFrames() > 0
+            status.running && status.youtube && status.youtubeProjectionReady && activity.capturedFrames() > 0
         }
     }
 

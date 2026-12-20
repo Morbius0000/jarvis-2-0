@@ -100,8 +100,17 @@ internal class YoutubeSubtitleGate {
             text.lowercase(Locale.ROOT) in controls
     }
 
-    fun filter(reading: Reading, area: TextBox, maxLines: Int = 3): Reading {
-        val lines = reading.lines.filter { line ->
+    fun filter(reading: Reading, area: TextBox, maxLines: Int = 3,
+               knownLocalCue: ((Reading) -> Boolean)? = null): Reading {
+        // A tight, user-selected crop is not necessarily in the global lower-center strip.
+        // Relax only for known local cues. Ads/player controls still interrupt before routing.
+        val useSelectedCrop = knownLocalCue != null && !isPlayerChrome(reading) &&
+            reading.lines.size in 1..maxLines &&
+            reading.lines.all { row -> row.box?.let { b ->
+                b.left >= 0.0 && b.right <= 1.0 && b.top >= 0.0 && b.bottom <= 1.0 &&
+                    b.left < b.right && b.top < b.bottom && row.text.any(Char::isLetter)
+            } == true } && knownLocalCue(reading)
+        val lines = if (useSelectedCrop) reading.lines else reading.lines.filter { line ->
             val box = line.box?.placedIn(area) ?: return@filter false
             val center = (box.left + box.right) / 2
             line.text.any(Char::isLetter) && center in 0.22..0.78 &&

@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="youtube_title">YouTube ekran paylaşımı</string>
-    <string name="youtube_instructions">Videoda altyazıları açıp tam ekrana geçin. Android paylaşım penceresinde oynatıcı uygulamasını seçin. Altyazı alanını düzenlemek için JARVIS’e dönün.</string>
+    <string name="youtube_instructions">Android izninde YouTube veya Chrome’u seçin (gerekirse videoyu önce açıp JARVIS’e dönün). Paylaşım hazır olunca Videoyu Aç’a basın. Sarı alan JARVIS içinde, yakalama önizlemesindedir.</string>
     <string name="youtube_android_required">YouTube ekran paylaşımı Android 14 ve üzerini gerektirir.</string>
     <string name="youtube_busy">YouTube paylaşımını başlatmadan önce çalışan çeviri oturumunu durdurun.</string>
     <string name="youtube_link">YouTube video bağlantısı</string>
@@ -31,4 +31,6 @@
     <string name="youtube_frame_counts">Bu oturum · Yakalanan kare %1$d · OCR’a verilen %2$d · Gerçek OCR %3$d</string>
     <string name="youtube_back_to_player">Oynatıcıya dön</string>
     <string name="youtube_black_image">Paylaşılan kareler siyah görünüyor. Oynatıcıyı ve paylaşım seçimini kontrol edin. Korumalı içerik okunamayabilir.</string>
+    <string name="youtube_starting">Ekran paylaşımı hazırlanıyor…</string>
+    <string name="youtube_start_timeout">Yakalama başlatılamadı. Android’de doğru oynatıcıyı seçtiğinizden emin olun.</string>
 </resources>

@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="youtube_title">YouTube screen sharing</string>
-    <string name="youtube_instructions">Turn on captions and open the video full screen. Select the player app in the Android sharing dialog. Return to JARVIS to edit the subtitle area.</string>
+    <string name="youtube_instructions">Select YouTube or Chrome in the Android sharing dialog (open the video first if needed, then return to JARVIS). Open the video after capture is ready. The yellow crop outline is in the JARVIS preview.</string>
     <string name="youtube_android_required">YouTube screen sharing requires Android 14 or later.</string>
     <string name="youtube_busy">Stop the current translation session before starting YouTube screen sharing.</string>
     <string name="youtube_link">YouTube video link</string>
@@ -31,4 +31,6 @@
     <string name="youtube_frame_counts">This session · Captured %1$d · Sent to OCR %2$d · Fresh OCR %3$d</string>
     <string name="youtube_back_to_player">Return to player</string>
     <string name="youtube_black_image">The captured frames appear black. Check the player and the shared app. Protected content may be unavailable.</string>
+    <string name="youtube_starting">Preparing screen capture…</string>
+    <string name="youtube_start_timeout">Capture did not start. Check that you selected the intended player in Android.</string>
 </resources>

@@ -374,7 +374,7 @@ private fun presetName(preset: ExtraAreaPreset) = stringResource(when (preset) {
  * [onChange] bırakınca bir kez çağrılır, ayar her harekette yazılmaz (GitHub #802; Windows RegionPicker, Mac RegionDrag).
  */
 @Composable
-fun RegionPreview(region: CropRegion, centered: Boolean = false, onChange: (CropRegion) -> Unit) {
+fun RegionPreview(region: CropRegion, centered: Boolean = false, matchFrameAspect: Boolean = false, onChange: (CropRegion) -> Unit) {
     DisposableEffect(Unit) {
         FramePreview.watch(true)
         onDispose { FramePreview.watch(false) }
@@ -385,7 +385,9 @@ fun RegionPreview(region: CropRegion, centered: Boolean = false, onChange: (Crop
     val evenly by rememberUpdatedState(centered)
     // Süren sürüklemenin taslağı; sürükleme yokken null.
     var draft by remember { mutableStateOf<CropRegion?>(null) }
-    Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(Tokens.Radius.control)).background(Color.Black)) {
+    val previewAspect = if (matchFrameAspect) frame?.let { it.width.toFloat() / it.height } ?: 16f / 9f else 16f / 9f
+    // Crop coordinates remain normalized to the same full frame used by OCR.
+    Box(Modifier.fillMaxWidth().aspectRatio(previewAspect).clip(RoundedCornerShape(Tokens.Radius.control)).background(Color.Black)) {
         frame?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds) }
             ?: Text(stringResource(R.string.area_preview_empty), style = Tokens.Type.caption, color = Tokens.Color.secondary,
                 textAlign = TextAlign.Center, modifier = Modifier.align(Alignment.Center).padding(Tokens.Space.gap))

@@ -29,6 +29,7 @@ internal class YoutubeFrameSource(
     private val onPreview: (VideoFrame) -> Unit,
     private val onInterrupted: () -> Unit,
     private val onStatus: (Status) -> Unit,
+    private val onProjectionReady: () -> Unit = {},
     private val onEnded: (Failure) -> Unit,
     private val sampleInterval: () -> Long,
 ) : FrameSource {
@@ -106,6 +107,7 @@ internal class YoutubeFrameSource(
                     DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, source.surface, null, handler)
                     ?: error("Virtual display unavailable")
                 visibleSince = SystemClock.elapsedRealtime()
+                onProjectionReady()
                 handler.post(captureMonitor)
             }.onFailure { fail(failure, it) }
         }

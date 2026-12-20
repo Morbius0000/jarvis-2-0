@@ -103,6 +103,7 @@ class TranslationService : Service() {
         fun startYoutube(context: Context, consent: Intent, crop: CropRegion): Boolean {
             if (Build.VERSION.SDK_INT < 34 ||
                 current?.begun == true || LiveState.status.value.running) return false
+            LiveState.update { it.copy(error = null, youtubeProjectionReady = false) }
             context.startForegroundService(Intent(context, TranslationService::class.java).apply {
                 action = ACTION_YOUTUBE
                 putExtra(EXTRA_CONSENT, consent)
@@ -958,6 +959,9 @@ class TranslationService : Service() {
                             })
                         }
                     },
+                    onProjectionReady = {
+                        if (!destroyed) LiveState.update { it.copy(youtubeProjectionReady = true) }
+                    },
                     onEnded = { failure ->
                         flushYoutube()
                         if (!destroyed) {
@@ -968,7 +972,7 @@ class TranslationService : Service() {
                                 YoutubeFrameSource.Failure.RESIZE -> R.string.youtube_resize_failed
                                 YoutubeFrameSource.Failure.DELIVERY -> R.string.youtube_delivery_failed
                             }
-                            LiveState.update { it.copy(error = getString(message)) }
+                            LiveState.update { it.copy(error = getString(message), youtubeProjectionReady = false) }
                             stopSelf()
                         }
                     },
@@ -978,8 +982,9 @@ class TranslationService : Service() {
         } else null
         try {
             startInForeground()
-        } catch (error: SecurityException) {
+        } catch (error: RuntimeException) {
             if (!youtube) throw error
+            Log.e(TAG, "YouTube foreground startup failed", error)
             LiveState.update { it.copy(error = getString(R.string.youtube_projection_failed)) }
             stopSelf()
             return START_NOT_STICKY
@@ -2308,7 +2313,8 @@ class TranslationService : Service() {
                     if (detector.menu || unconfirmed || phone != null || cards != null) {
                         resetReadyPlayback(keepVisible = true)
                     } else {
-                        val reading = if (youtube) youtubeSubtitles.filter(result, area.box, maxLines = 4)
+                        val reading = if (youtube) youtubeSubtitles.filter(result, area.box, maxLines = 4,
+                            knownLocalCue = readyPlayback.session::matches)
                         else result.subtitleBlock(area.box, rapidDialogue = readyPlayback.session::matches)
                         readyPlayback.session.observe(reading, capturedAt, fresh = !reused)
                     }
@@ -2700,7 +2706,7 @@ class TranslationService : Service() {
         wifiLocks.forEach { lock -> runCatching { if (lock.isHeld) lock.release() } }
         wifiLocks = emptyList()
         tvReconnectTimer?.cancel(false)
-        LiveState.update { it.copy(running = false, youtube = false, youtubePaused = false, youtubeCaptureIssue = null, phase = "", streaming = false, framesSince = null, subtitleOffTip = false, tvOpenProblem = null, tvReconnecting = false, tvLostWhileAway = false, current = "", previous = "", regions = emptyList(), screen = emptyList(), screenState = LiveStatus.ScreenState.IDLE) }
+        LiveState.update { it.copy(running = false, youtube = false, youtubePaused = false, youtubeCaptureIssue = null, youtubeProjectionReady = false, phase = "", streaming = false, framesSince = null, subtitleOffTip = false, tvOpenProblem = null, tvReconnecting = false, tvLostWhileAway = false, current = "", previous = "", regions = emptyList(), screen = emptyList(), screenState = LiveStatus.ScreenState.IDLE) }
         TvAwayAlert.reset(this)
         // Çeviri izi durdurma işi bittikten sonra silinir (önceden onDestroy'un başındaydı): durdurma sırasında çöken
         // süreç açılışta "önceki oturum beklenmedik bitti" olarak raporlanır (CS-K8SY6V; iPhone SessionHealth.stopping).
