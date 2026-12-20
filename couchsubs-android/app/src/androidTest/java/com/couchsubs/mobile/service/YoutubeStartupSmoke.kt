@@ -10,6 +10,7 @@ import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
+import android.provider.Settings
 import android.view.accessibility.AccessibilityNodeInfo
 import com.couchsubs.mobile.R
 import com.couchsubs.mobile.Services
@@ -30,6 +31,7 @@ class YoutubeStartupSmoke : Instrumentation() {
         when (scenario) {
             "ready-dubbing" -> return ReadyDubbingAndroidSmoke(this).run()
             "ready-reopen" -> return ReadyDubbingAndroidSmoke(this).reopen()
+            "youtube-region-ui" -> return YoutubeRegionAndroidSmoke(this).run()
         }
         var screen: YoutubeStartupProbeActivity? = null
         var restoreSettings: (() -> Unit)? = null
@@ -88,7 +90,7 @@ class YoutubeStartupSmoke : Instrumentation() {
         } }
         restoreSettings?.invoke()
         val message = outcome.fold(
-            { "PASS: Android 14 consent denial, foreground capture, ImageReader frames, pause, visual seeks, rotation, stop and fresh consent" },
+            { "PASS: Android 14 consent denial, foreground capture, ImageReader frames, pause, visual seeks, rotation, task switching, stop and fresh consent" },
             { "FAIL: ${it.javaClass.simpleName}: ${it.message}" },
         )
         finish(if (outcome.isSuccess) Activity.RESULT_OK else Activity.RESULT_CANCELED,
@@ -155,11 +157,30 @@ class YoutubeStartupSmoke : Instrumentation() {
         }
         val before = activity.capturedFrames()
         runOnMainSync {
+            activity.mirrorEditorVisibility = true
+            activity.startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+        await("another Android app is in its own visible task") {
+            !activity.focused && uiAutomation.rootInActiveWindow?.packageName?.toString() == "com.android.settings"
+        }
+        await("projection survives opening another app") {
+            LiveState.status.value.youtubeProjectionReady && activity.capturedFrames() > before
+        }
+        android.os.ParcelFileDescriptor.AutoCloseInputStream(uiAutomation.executeShellCommand("input keyevent KEYCODE_BACK"))
+            .use { it.readBytes() }
+        await("the same capture is ready when the editor returns") {
+            activity.focused && LiveState.status.value.youtubeProjectionReady &&
+                LiveState.status.value.phase == targetContext.getString(R.string.youtube_return_to_player)
+        }
+        val beforePlayerReturn = checkNotNull(TranslationService.youtubeCaptureProgress()).submitted
+        runOnMainSync {
+            activity.mirrorEditorVisibility = false
             TranslationService.youtubeRegion(com.couchsubs.mobile.core.CropRegion(.60, .96, .04, .96))
             TranslationService.appLeft()
         }
         await("same projection captures again after returning to player") {
-            LiveState.status.value.youtubeProjectionReady && activity.capturedFrames() > before
+            LiveState.status.value.youtubeProjectionReady &&
+                (TranslationService.youtubeCaptureProgress()?.submitted ?: 0) > beforePlayerReturn
         }
     }
 

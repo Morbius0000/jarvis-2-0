@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 package com.couchsubs.mobile.service
 
-import android.app.Activity
 import android.content.Intent
 import android.graphics.Canvas
 import android.graphics.Color
@@ -13,10 +12,22 @@ import android.os.Build
 import android.os.Bundle
 import android.view.View
 import android.view.WindowManager
+import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.unit.dp
+import com.couchsubs.mobile.ui.CouchSubsTheme
+import com.couchsubs.mobile.ui.RegionPreview
 import com.couchsubs.mobile.core.CropRegion
 
 /** Debug-only screen for verifying genuine platform consent and the production capture service. */
-class YoutubeStartupProbeActivity : Activity() {
+class YoutubeStartupProbeActivity : ComponentActivity() {
     private lateinit var testPlayer: View
     private var playerText = "The boat is ready."
     @Volatile var result = "waiting"
@@ -50,6 +61,37 @@ class YoutubeStartupProbeActivity : Activity() {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         focused = hasFocus
+    }
+
+    var mirrorEditorVisibility = false
+
+    override fun onStart() {
+        super.onStart()
+        if (mirrorEditorVisibility) TranslationService.appReturned()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (mirrorEditorVisibility) TranslationService.appLeft()
+    }
+
+    @Volatile var editedCrop = CropRegion()
+        private set
+
+    fun showRegionEditor(): View = ComposeView(this).apply {
+        setContent {
+            CouchSubsTheme(forceDark = true) {
+                var region by remember { mutableStateOf(CropRegion()) }
+                Box(Modifier.width(140.dp)) {
+                    RegionPreview(region, matchFrameAspect = true) {
+                        region = it
+                        editedCrop = it
+                    }
+                }
+            }
+        }
+        setContentView(this, android.view.ViewGroup.LayoutParams(
+            android.view.ViewGroup.LayoutParams.WRAP_CONTENT, android.view.ViewGroup.LayoutParams.WRAP_CONTENT))
     }
 
     fun showPlayerText(text: String) {

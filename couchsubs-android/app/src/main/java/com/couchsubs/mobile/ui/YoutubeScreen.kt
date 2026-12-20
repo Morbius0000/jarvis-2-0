@@ -31,6 +31,9 @@ import com.couchsubs.mobile.core.YoutubeVideoLink
 import com.couchsubs.mobile.service.LiveStatus
 import com.couchsubs.mobile.service.TranslationService
 
+internal fun youtubePlayerIntent(link: String, player: String): Intent =
+    Intent(Intent.ACTION_VIEW, Uri.parse(link)).setPackage(player).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+
 @Composable
 internal fun YoutubeScreen(status: LiveStatus, onBack: () -> Unit, onVoiceSettings: () -> Unit) {
     val context = LocalContext.current
@@ -58,7 +61,7 @@ internal fun YoutubeScreen(status: LiveStatus, onBack: () -> Unit, onVoiceSettin
     fun launchVideo(): Boolean {
         val link = canonical ?: return false
         return runCatching {
-            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link)).setPackage(player).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            context.startActivity(youtubePlayerIntent(link, player))
         }.isSuccess.also { if (!it) error = R.string.youtube_player_unavailable }
     }
 

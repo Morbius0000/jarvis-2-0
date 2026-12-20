@@ -16,6 +16,8 @@ import com.couchsubs.mobile.core.Reading
 import com.couchsubs.mobile.core.ReadyCue
 import com.couchsubs.mobile.core.ReadyDubbingResolver
 import com.couchsubs.mobile.core.TextLine
+import com.couchsubs.mobile.core.TextBox
+import com.couchsubs.mobile.core.YoutubeSubtitleGate
 import com.couchsubs.mobile.core.TextTranslator
 import com.couchsubs.mobile.core.VoiceQuote
 import com.couchsubs.mobile.core.VoiceRequest
@@ -139,10 +141,17 @@ internal class ReadyDubbingAndroidSmoke(private val instrumentation: Instrumenta
             shell("svc data disable")
             val session = player.session
             val cues = pack.cues
+            val youtubeGate = YoutubeSubtitleGate()
+            val crops = listOf(TextBox(.02, .20, .36, .48), TextBox(.15, .18, .83, .39))
             var capturedAt = SystemClock.elapsedRealtime()
             fun show(vararg rows: ReadyCue) {
-                val text = rows.map { TextLine("${it.character}: ${it.english}", confidence = .99f) }
-                session.observe(Reading(text), capturedAt++, fresh = true)
+                val text = rows.mapIndexed { index, cue ->
+                    TextLine("${cue.character}: ${cue.english}", TextBox(.13, .21 + index * .29, .87, .43 + index * .29), confidence = .99f)
+                }
+                val crop = crops[(rows.first().order / 2) % crops.size]
+                val accepted = youtubeGate.filter(Reading(text), crop, maxLines = 4, knownLocalCue = session::matches)
+                check(accepted.lines.size == rows.size) { "Known cues disappeared in the selected capture region" }
+                session.observe(accepted, capturedAt++, fresh = true)
             }
 
             val blocked = CountDownLatch(1)
