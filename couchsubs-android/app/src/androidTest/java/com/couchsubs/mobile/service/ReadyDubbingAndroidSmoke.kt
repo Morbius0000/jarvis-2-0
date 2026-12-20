@@ -62,12 +62,44 @@ internal class ReadyDubbingAndroidSmoke(private val instrumentation: Instrumenta
             val first = pack.cues.first()
             check(index.exact(ReadyDubbingResolver.normalize(first.english)).any { it.id == first.id })
             check(index.exact("not present in the fixture").isEmpty())
-            Services.readyPacks.select(null)
+            check(!Services.settings.experimentalReadyWarmAudio)
+            verifyGroup(pack.id, ReadyDubbingResolver.normalize(first.english))
         }
-        val message = outcome.fold({ "PASS: Android 14 cold start restored the selected ready dubbing pack" },
+        val message = outcome.fold({ "PASS: Android 14 cold start restored the selected ready dubbing pack and SQLite group" },
             { it.stackTraceToString() })
         instrumentation.finish(if (outcome.isSuccess) Activity.RESULT_OK else Activity.RESULT_CANCELED,
             Bundle().apply { putString("stream", "\n$message\n") })
+    }
+
+    private fun verifyGroup(firstId: String, sharedText: String) {
+        val title = "Android 14 synthetic voices, second scene"
+        val media = checkNotNull(content.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, ContentValues().apply {
+            put(MediaStore.Downloads.DISPLAY_NAME, "ready-group-${SystemClock.elapsedRealtime()}.zip")
+            put(MediaStore.Downloads.MIME_TYPE, "application/zip")
+        }))
+        val store = Services.readyPacks
+        try {
+            ZipOutputStream(checkNotNull(content.openOutputStream(media))).use { writeFixture(it, title) }
+            store.import(media)
+            val secondId = store.state.value.installed.entries.single { it.value == title }.key
+            store.setHybrid(true)
+            store.selectGroup(listOf(firstId, secondId))
+            val selection = store.state.value.selection
+            check(!selection.hybrid && selection.members.toSet() == setOf(firstId, secondId))
+            check(runCatching { store.selectGroup(listOf(firstId, firstId)) }.isFailure)
+            check(store.state.value.selection === selection)
+            val restored = ReadyPackStore(context).also { it.restore() }.state.value.selection
+            val restoredIndex = checkNotNull(restored.index)
+            restoredIndex.use {
+                val matches = it.exact(sharedText)
+                check(matches.size == 2 && matches.map { row -> row.scene }.distinct().size == 2)
+                check(matches.all { row -> checkNotNull(restored.pack).pcm(row.render).isNotEmpty() })
+                check(restored.members == selection.members && !restored.hybrid)
+            }
+        } finally {
+            store.select(null)
+            content.delete(media, null, null)
+        }
     }
 
     private fun exercise() {
@@ -85,7 +117,7 @@ internal class ReadyDubbingAndroidSmoke(private val instrumentation: Instrumenta
         var completed = false
         try {
             checkNotNull(content.openOutputStream(download)).use { output ->
-                ZipOutputStream(output).use(::writeFixture)
+                ZipOutputStream(output).use { writeFixture(it) }
             }
             content.update(download, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null)
             instrumentation.runOnMainSync { screen.chooseZip() }
@@ -158,6 +190,7 @@ internal class ReadyDubbingAndroidSmoke(private val instrumentation: Instrumenta
                 val crop = crops[(rows.first().order / 2) % crops.size]
                 val accepted = youtubeGate.filter(Reading(text), crop, maxLines = 4, knownLocalCue = session::matchesYoutube)
                 check(accepted.lines.size == rows.size) { "Known cues disappeared in the selected capture region" }
+                capturedAt = maxOf(capturedAt, com.couchsubs.mobile.core.monotonicClock())
                 session.observe(accepted, capturedAt++, fresh = true, youtube = true)
             }
 
@@ -220,6 +253,7 @@ internal class ReadyDubbingAndroidSmoke(private val instrumentation: Instrumenta
             show(cues[0])
             await("reappearing PCM") { heard.size == 32 }
             session.interrupt()
+            capturedAt = com.couchsubs.mobile.core.monotonicClock()
             val first = cues.first()
             val words = first.english.split(' ')
             val prefix = words.take(4).joinToString(" ")
@@ -286,7 +320,7 @@ internal class ReadyDubbingAndroidSmoke(private val instrumentation: Instrumenta
         }
     }
 
-    private fun writeFixture(zip: ZipOutputStream) {
+    private fun writeFixture(zip: ZipOutputStream, title: String = "Android 14 synthetic voices") {
         val assets = JSONObject()
         val cues = JSONArray()
         val repeats = mapOf(2 to 2, 7 to 2, 9 to 9, 14 to 9, 16 to 16, 21 to 16, 24 to 24, 29 to 24)
@@ -317,7 +351,7 @@ internal class ReadyDubbingAndroidSmoke(private val instrumentation: Instrumenta
             zip.closeEntry()
         }
         zip.putNextEntry(ZipEntry("manifest.json"))
-        zip.write(JSONObject().put("schema", "jarvis.ready-dubbing.1").put("title", "Android 14 synthetic voices")
+        zip.write(JSONObject().put("schema", "jarvis.ready-dubbing.1").put("title", title)
             .put("assets", assets).put("cues", cues).toString().toByteArray())
         zip.closeEntry()
     }

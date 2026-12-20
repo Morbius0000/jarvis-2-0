@@ -3,7 +3,7 @@ name: android-app
 
 on:
   push:
-    branches: ["feat/android-jarvis-alpha16-3"]
+    branches: ["feat/android-jarvis-alpha18"]
     # tv-webos ve tv-tizen: telefondan kurulum için uygulamaya gömülen Samsung paketi bunlardan derlenir.
     paths: ["couchsubs-android/**", "design/yeni-arayuz/**", "core/Sources/CouchSubsCore/Resources/**", "scripts/fetch-packs.py", "tv-webos/**", "tv-tizen/**", ".github/workflows/android-app.yml"]
   workflow_dispatch:
@@ -144,8 +144,12 @@ jobs:
           adb shell am force-stop io.jarvis.dubbing.v2
           timeout 90 adb shell am instrument -w -e scenario ready-reopen \
             io.jarvis.dubbing.v2.test/com.couchsubs.mobile.service.YoutubeStartupSmoke | tee "$RUNNER_TEMP/jarvis-ready-reopen.log"
-          grep -Fq 'PASS: Android 14 cold start restored the selected ready dubbing pack' \
-            "$RUNNER_TEMP/jarvis-ready-reopen.log"
+          if ! grep -Fq 'PASS: Android 14 cold start restored the selected ready dubbing pack and SQLite group' \
+            "$RUNNER_TEMP/jarvis-ready-reopen.log"; then
+            details=$(grep -E 'Exception|Error|^[[:space:]]*at com\.couchsubs|shortMsg=' "$RUNNER_TEMP/jarvis-ready-reopen.log" | head -n 5 | paste -sd ' ' | cut -c1-1600)
+            echo "::error::Ready SQLite group regression failed. $details"
+            exit 1
+          fi
       - name: Collect emulator startup diagnostics
         if: always()
         run: |
@@ -164,28 +168,28 @@ jobs:
           if-no-files-found: ignore
 
   apk:
-    if: github.ref == 'refs/heads/feat/android-jarvis-alpha16-3'
+    if: github.ref == 'refs/heads/feat/android-jarvis-alpha18'
     needs: [test, capture-start-android14]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Verify Alpha 16.2 artifact provenance
+      - name: Verify Alpha 16.3 artifact provenance
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/50627644217/artifacts" | jq -e '
-            any(.artifacts[]; .id == 17367227547 and .name == "jarvis-android-arm64"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/50636460888/artifacts" | jq -e '
+            any(.artifacts[]; .id == 17370897295 and .name == "jarvis-android-arm64"
               and .expired == false
-              and .digest == "sha256:4988efab9a2171a1f0859280aa2d4ea8f555ae3c84dacd2739cd0ae1094e6c68"
-              and .workflow_run.id == 50627644217
-              and .workflow_run.head_sha == "dc51fd3bb2ac424a241e980fcc45cd6aa34165c7")' > /dev/null
-      - name: Download the verified Alpha 16.2 artifact
+              and .digest == "sha256:aa67952787a4c8f6745c464397ebedb0a86c7cf174eb637ef15a5d765ddb6112"
+              and .workflow_run.id == 50636460888
+              and .workflow_run.head_sha == "45f802fe7c864ed955fc544de52856e13ee6e047")' > /dev/null
+      - name: Download the verified Alpha 16.3 artifact
         uses: actions/download-artifact@v5
         with:
           github-token: ${{ github.token }}
-          run-id: 50627644217
-          artifact-ids: 17367227547
-          path: alpha162-reference
+          run-id: 50636460888
+          artifact-ids: 17370897295
+          path: alpha163-reference
       - name: Check out the pinned signing baseline
         uses: actions/checkout@v4
         with:
@@ -207,42 +211,42 @@ jobs:
           umask 077
           printf '%s' "$KEYSTORE" | base64 --decode > "$RUNNER_TEMP/jarvis-release.jks"
           echo "ANDROID_KEYSTORE_FILE=$RUNNER_TEMP/jarvis-release.jks" >> "$GITHUB_ENV"
-      - name: Check the release key against the verified Alpha 16.2 APK
+      - name: Check the release key against the verified Alpha 16.3 APK
         shell: bash
         env:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.JARVIS_ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.JARVIS_ANDROID_KEY_ALIAS }}
         run: |
           apksigner=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
-          (cd alpha162-reference && sha256sum --strict --check SHA256SUMS)
-          reference=alpha162-reference/JARVIS-2.0.0-alpha.16.2-arm64.apk
+          (cd alpha163-reference && sha256sum --strict --check SHA256SUMS)
+          reference=alpha163-reference/JARVIS-2.0.0-alpha.16.3-arm64.apk
           if [[ ! -f "$reference" ]]; then
-            echo "::error::Alpha 16.2 reference APK filename did not match the uploaded artifact."
+            echo "::error::Alpha 16.3 reference APK filename did not match the uploaded artifact."
             exit 1
           fi
           analyzer="$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer"
           if [[ "$("$analyzer" manifest application-id "$reference")" != io.jarvis.dubbing.v2 ||
-                "$("$analyzer" manifest version-code "$reference")" != 18 ||
-                "$("$analyzer" manifest version-name "$reference")" != 2.0.0-alpha.16.2 ]]; then
-            echo "::error::The reference is not the JARVIS Alpha 16.2 APK."
+                "$("$analyzer" manifest version-code "$reference")" != 19 ||
+                "$("$analyzer" manifest version-name "$reference")" != 2.0.0-alpha.16.3 ]]; then
+            echo "::error::The reference is not the JARVIS Alpha 16.3 APK."
             exit 1
           fi
-          if ! "$apksigner" verify --verbose --print-certs "$reference" > "$RUNNER_TEMP/alpha162-reference-signature.txt" 2>&1; then
-            echo "::error::apksigner could not verify the Alpha 16.2 reference APK."
+          if ! "$apksigner" verify --verbose --print-certs "$reference" > "$RUNNER_TEMP/alpha163-reference-signature.txt" 2>&1; then
+            echo "::error::apksigner could not verify the Alpha 16.3 reference APK."
             exit 1
           fi
           sed -nE '/source stamp/Id; s/^.*certificate SHA-256 digest:[[:space:]]*([[:xdigit:]]{64})[[:space:]]*$/\1/Ip' \
-            "$RUNNER_TEMP/alpha162-reference-signature.txt" | tr '[:upper:]' '[:lower:]' | sort -u > "$RUNNER_TEMP/alpha162-reference-fingerprints.txt"
-          if [[ ! -s "$RUNNER_TEMP/alpha162-reference-fingerprints.txt" ]]; then
-            echo "::error::Alpha 16.2 signer SHA-256 digest was missing from apksigner output."
+            "$RUNNER_TEMP/alpha163-reference-signature.txt" | tr '[:upper:]' '[:lower:]' | sort -u > "$RUNNER_TEMP/alpha163-reference-fingerprints.txt"
+          if [[ ! -s "$RUNNER_TEMP/alpha163-reference-fingerprints.txt" ]]; then
+            echo "::error::Alpha 16.3 signer SHA-256 digest was missing from apksigner output."
             exit 1
           fi
           (cd alpha12-backup/archive/alpha12 && sha256sum --strict --check SHA256SUMS)
           "$apksigner" verify --print-certs alpha12-backup/archive/alpha12/JARVIS-2.0.0-alpha.12-arm64.apk > "$RUNNER_TEMP/alpha12-reference-signature.txt"
           sed -nE '/source stamp/Id; s/^.*certificate SHA-256 digest:[[:space:]]*([[:xdigit:]]{64})[[:space:]]*$/\1/Ip' \
             "$RUNNER_TEMP/alpha12-reference-signature.txt" | tr '[:upper:]' '[:lower:]' | sort -u > "$RUNNER_TEMP/alpha12-reference-fingerprints.txt"
-          if ! cmp -s "$RUNNER_TEMP/alpha12-reference-fingerprints.txt" "$RUNNER_TEMP/alpha162-reference-fingerprints.txt"; then
-            echo "::error::The Alpha 16.2 archive signer differs from the pinned JARVIS signing baseline."
+          if ! cmp -s "$RUNNER_TEMP/alpha12-reference-fingerprints.txt" "$RUNNER_TEMP/alpha163-reference-fingerprints.txt"; then
+            echo "::error::The Alpha 16.3 archive signer differs from the pinned JARVIS signing baseline."
             exit 1
           fi
           if ! keytool -exportcert -keystore "$ANDROID_KEYSTORE_FILE" -alias "$ANDROID_KEY_ALIAS" \
@@ -251,8 +255,8 @@ jobs:
             exit 1
           fi
           sha256sum "$RUNNER_TEMP/jarvis-release-cert.der" | cut -d ' ' -f 1 > "$RUNNER_TEMP/configured-fingerprint.txt"
-          if ! cmp -s "$RUNNER_TEMP/alpha162-reference-fingerprints.txt" "$RUNNER_TEMP/configured-fingerprint.txt"; then
-            echo "::error::The configured JARVIS certificate differs from the verified Alpha 16.2 signer."
+          if ! cmp -s "$RUNNER_TEMP/alpha163-reference-fingerprints.txt" "$RUNNER_TEMP/configured-fingerprint.txt"; then
+            echo "::error::The configured JARVIS certificate differs from the verified Alpha 16.3 signer."
             exit 1
           fi
       - name: chiaki-ng ve gereken alt modüller
@@ -288,29 +292,29 @@ jobs:
             exit 1
           fi
           mkdir -p ../dist
-          cp app/build/outputs/apk/release/*.apk ../dist/JARVIS-2.0.0-alpha.16.3-arm64.apk
-      - name: Verify package signature and compare the Alpha 16.2 certificate
+          cp app/build/outputs/apk/release/*.apk ../dist/JARVIS-2.0.0-alpha.18-arm64.apk
+      - name: Verify package signature and compare the Alpha 16.3 certificate
         shell: bash
         env:
-          APK: dist/JARVIS-2.0.0-alpha.16.3-arm64.apk
+          APK: dist/JARVIS-2.0.0-alpha.18-arm64.apk
         run: |
           apksigner=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
-          if ! "$apksigner" verify --verbose --print-certs "$APK" | tee "$RUNNER_TEMP/alpha163-signature.txt"; then
-            echo "::error::apksigner could not verify the signed Alpha 16.3 package."
+          if ! "$apksigner" verify --verbose --print-certs "$APK" | tee "$RUNNER_TEMP/alpha18-signature.txt"; then
+            echo "::error::apksigner could not verify the signed Alpha 18 package."
             exit 1
           fi
-          if [[ "$GITHUB_REF" == 'refs/heads/feat/android-jarvis-alpha16-3' ]]; then
+          if [[ "$GITHUB_REF" == 'refs/heads/feat/android-jarvis-alpha18' ]]; then
             sed -nE '/source stamp/Id; s/^.*certificate SHA-256 digest:[[:space:]]*([[:xdigit:]]{64})[[:space:]]*$/\1/Ip' \
-              "$RUNNER_TEMP/alpha163-signature.txt" | tr '[:upper:]' '[:lower:]' | sort -u > "$RUNNER_TEMP/alpha163-fingerprints.txt"
-            if ! cmp -s "$RUNNER_TEMP/alpha162-reference-fingerprints.txt" "$RUNNER_TEMP/alpha163-fingerprints.txt"; then
-              echo "::error::The signed Alpha 16.3 package did not report the Alpha 16.2 signer fingerprint."
+              "$RUNNER_TEMP/alpha18-signature.txt" | tr '[:upper:]' '[:lower:]' | sort -u > "$RUNNER_TEMP/alpha18-fingerprints.txt"
+            if ! cmp -s "$RUNNER_TEMP/alpha163-reference-fingerprints.txt" "$RUNNER_TEMP/alpha18-fingerprints.txt"; then
+              echo "::error::The signed Alpha 18 package did not report the Alpha 16.3 signer fingerprint."
               exit 1
             fi
           fi
       - name: Audit signed APK manifest, version and native ABI
         shell: bash
         env:
-          APK: dist/JARVIS-2.0.0-alpha.16.3-arm64.apk
+          APK: dist/JARVIS-2.0.0-alpha.18-arm64.apk
         run: |
           unzip -Z1 "$APK" > "$RUNNER_TEMP/jarvis-apk-entries.txt"
           native_abis=$(awk -F/ '$1 == "lib" && NF >= 3 && $3 != "" {print $2}' "$RUNNER_TEMP/jarvis-apk-entries.txt" | sort -u)
@@ -318,12 +322,12 @@ jobs:
             echo "::error::The APK does not contain the expected ARM64-only native libraries."
             exit 1
           fi
-          if [[ "$GITHUB_REF" == 'refs/heads/feat/android-jarvis-alpha16-3' ]]; then
+          if [[ "$GITHUB_REF" == 'refs/heads/feat/android-jarvis-alpha18' ]]; then
             analyzer="$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer"
             app_id=$("$analyzer" manifest application-id "$APK")
             version_code=$("$analyzer" manifest version-code "$APK")
             version_name=$("$analyzer" manifest version-name "$APK")
-            if [[ "$app_id" != io.jarvis.dubbing.v2 || "$version_code" != 19 || "$version_name" != 2.0.0-alpha.16.3 ]]; then
+            if [[ "$app_id" != io.jarvis.dubbing.v2 || "$version_code" != 20 || "$version_name" != 2.0.0-alpha.18 ]]; then
               echo "::error::Unexpected package metadata: $app_id $version_code $version_name"
               exit 1
             fi
@@ -361,9 +365,9 @@ jobs:
           print("::notice title=Verified release APK manifest::Notification listener absent. MediaProjection and PS5 service types present.")
           PYTHON
           cp "$RUNNER_TEMP/jarvis-release-manifest.xml" dist/AndroidManifest.xml
-          (cd dist && sha256sum JARVIS-2.0.0-alpha.16.3-arm64.apk > SHA256SUMS)
-          echo "::notice title=Verified Alpha 16.3 APK SHA-256::$(cat dist/SHA256SUMS)"
-          echo "::notice title=Verified Alpha 16.2 and Alpha 16.3 signer SHA-256::$(cat "$RUNNER_TEMP/alpha163-fingerprints.txt")"
+          (cd dist && sha256sum JARVIS-2.0.0-alpha.18-arm64.apk > SHA256SUMS)
+          echo "::notice title=Verified Alpha 18 APK SHA-256::$(cat dist/SHA256SUMS)"
+          echo "::notice title=Verified Alpha 16.3 and Alpha 18 signer SHA-256::$(cat "$RUNNER_TEMP/alpha18-fingerprints.txt")"
       - name: Remove signing file
         if: always()
         run: rm -f "$RUNNER_TEMP/jarvis-release.jks"
