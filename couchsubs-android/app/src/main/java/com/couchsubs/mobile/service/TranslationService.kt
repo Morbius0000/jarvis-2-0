@@ -51,6 +51,7 @@ import com.couchsubs.mobile.remoteplay.DisconnectKind
 import com.couchsubs.mobile.remoteplay.FrameSource
 import com.couchsubs.mobile.remoteplay.YoutubeFrameSource
 import com.couchsubs.mobile.core.YoutubeSubtitleGate
+import com.couchsubs.mobile.core.Reading
 import com.couchsubs.mobile.remoteplay.FrameSourceFactory
 import com.couchsubs.mobile.remoteplay.RegisteredConsole
 import com.couchsubs.mobile.remoteplay.FrameSources
@@ -125,6 +126,15 @@ class TranslationService : Service() {
 
         internal fun youtubeCaptureProgress(): YoutubeCaptureProgress? = current?.takeIf { it.youtube }?.let {
             YoutubeCaptureProgress(it.youtubeEpoch, it.youtubeOcrSubmitted.get(), it.youtubeOcrRead.get())
+        }
+
+        internal fun testYoutubeControls(vararg frames: Pair<Reading, Long>): List<Boolean> {
+            check(BuildConfig.DEBUG)
+            val service = checkNotNull(current?.takeIf { it.youtube })
+            return synchronized(service.youtubeDispatch) {
+                check(!service.youtubePaused && !youtubeUiVisible)
+                frames.map { (reading, capturedAt) -> service.admitsYoutubeSubtitles(reading, capturedAt) }
+            }
         }
 
         fun pauseYoutube(paused: Boolean) {
@@ -586,6 +596,16 @@ class TranslationService : Service() {
         pipeline?.reset()
         Services.dubberIfCreated?.stop()
     }
+
+    private fun admitsYoutubeSubtitles(reading: Reading, capturedAt: Long): Boolean =
+        when (youtubeSubtitles.playerFrame(reading, capturedAt)) {
+            YoutubeSubtitleGate.PlayerFrame.INTERRUPT -> {
+                flushYoutube()
+                false
+            }
+            YoutubeSubtitleGate.PlayerFrame.HOLD -> false
+            YoutubeSubtitleGate.PlayerFrame.CAPTIONS -> true
+        }
 
     private fun setYoutubePaused(paused: Boolean) {
         if (youtubePaused == paused) return
@@ -2283,11 +2303,7 @@ class TranslationService : Service() {
                 val active = syncReadySelection()
                 if (destroyed || frameGeneration != sourceGeneration || readyEpoch != readyPlayback.session.epoch ||
                     (youtube && (youtubePaused || youtubeUiVisible || captureEpoch != youtubeEpoch))) return
-                if (youtube) when (youtubeSubtitles.playerFrame(result, capturedAt)) {
-                    YoutubeSubtitleGate.PlayerFrame.INTERRUPT -> { flushYoutube(); return }
-                    YoutubeSubtitleGate.PlayerFrame.HOLD -> return
-                    YoutubeSubtitleGate.PlayerFrame.CAPTIONS -> Unit
-                }
+                if (youtube && !admitsYoutubeSubtitles(result, capturedAt)) return
                 if (active && settings.sourceLanguage == "en") {
                     if (detector.menu || unconfirmed || phone != null || cards != null) {
                         resetReadyPlayback(keepVisible = true)

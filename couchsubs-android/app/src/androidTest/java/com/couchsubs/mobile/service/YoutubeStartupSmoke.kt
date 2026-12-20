@@ -13,6 +13,8 @@ import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
 import com.couchsubs.mobile.R
 import com.couchsubs.mobile.Services
+import com.couchsubs.mobile.core.Reading
+import com.couchsubs.mobile.core.monotonicClock
 
 /** A real Android 14 system consent dialog, foreground service, virtual display and ImageReader. */
 class YoutubeStartupSmoke : Instrumentation() {
@@ -120,20 +122,25 @@ class YoutubeStartupSmoke : Instrumentation() {
         await("OCR resumes after manual pause") {
             !LiveState.status.value.youtubePaused && progress().submitted > pausedReads
         }
-        for ((control, dialogue) in listOf("Seek forward" to "Look across the river.",
-            "Seek backward" to "The boat is ready.")) {
-            val before = progress().epoch
-            runOnMainSync { activity.showPlayerText(control) }
-            await("visible $control interruption", 25_000) { progress().epoch > before }
-            val interrupted = progress().epoch
-            SystemClock.sleep(600)
-            check(progress().epoch == interrupted) { "Repeated player controls flushed the same seek again" }
-            val reads = progress().ocrReads
-            runOnMainSync { activity.showPlayerText(dialogue) }
-            await("OCR resumes after visual seek") { progress().ocrReads >= reads + 2 }
-            // The production gate waits for a stable frame after the controls disappear.
-            SystemClock.sleep(600)
+        // Feed deterministic OCR results through the active service's real interruption
+        // path. Capture, OCR scheduling and manual pause above use the real projection.
+        val base = monotonicClock()
+        val cue = Reading.fromText("The boat is ready.")
+        val before = progress().epoch
+        val admitted = TranslationService.testYoutubeControls(
+            Reading.fromText("Seek forward") to base,
+            Reading.fromText("01:40 / 05:00") to base + 150,
+            cue to base + 200,
+            cue to base + 550,
+            Reading.fromText("Seek backward") to base + 750,
+            Reading.fromText("00:15 / 05:00") to base + 900,
+            cue to base + 950,
+            cue to base + 1300,
+        )
+        check(admitted == listOf(false, false, false, true, false, false, false, true)) {
+            "Unexpected OCR admission around seeks: $admitted"
         }
+        check(progress().epoch == before + 2) { "Each seek should advance the capture epoch once" }
         runOnMainSync { TranslationService.appReturned() }
     }
 
