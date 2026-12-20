@@ -20,6 +20,7 @@ import androidx.compose.runtime.LaunchedEffect
 import kotlinx.coroutines.delay
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -31,6 +32,7 @@ import com.couchsubs.mobile.core.CropRegion
 import com.couchsubs.mobile.core.YoutubeVideoLink
 import com.couchsubs.mobile.service.LiveStatus
 import com.couchsubs.mobile.service.TranslationService
+import com.couchsubs.mobile.settings.YoutubeCropPreferences
 
 internal fun youtubePlayerIntent(link: String, player: String): Intent =
     Intent(Intent.ACTION_VIEW, Uri.parse(link)).setPackage(player).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -40,15 +42,10 @@ internal fun YoutubeScreen(status: LiveStatus, onBack: () -> Unit, onVoiceSettin
     val context = LocalContext.current
     var url by rememberSaveable { mutableStateOf("") }
     var player by rememberSaveable { mutableStateOf("com.google.android.youtube") }
-    val settings = context.getSharedPreferences("youtube_crop_profiles", android.content.Context.MODE_PRIVATE)
-    val defaults = doubleArrayOf(.62, .97, .14, .86)
-    fun readCrop(key: String): DoubleArray = settings.getString(key, null)?.split(",")
-        ?.mapNotNull(String::toDoubleOrNull)?.toDoubleArray()
-        ?.takeIf { it.size == 4 && it.all { v -> v.isFinite() && v in 0.0..1.0 } && it[0] < it[1] && it[2] < it[3] }
-        ?: defaults
-    fun asCrop(a: DoubleArray) = CropRegion(a[0],a[1],a[2],a[3])
-    var landscapeDraft by rememberSaveable { mutableStateOf(readCrop("landscape")) }
-    var portraitDraft by rememberSaveable { mutableStateOf(readCrop("portrait")) }
+    val cropPreferences = remember(context) { YoutubeCropPreferences(context) }
+    fun asCrop(a: DoubleArray) = CropRegion(a[0], a[1], a[2], a[3])
+    var landscapeDraft by rememberSaveable { mutableStateOf(cropPreferences.read(portrait = false)) }
+    var portraitDraft by rememberSaveable { mutableStateOf(cropPreferences.read(portrait = true)) }
     val preview by com.couchsubs.mobile.service.FramePreview.youtubeFrame.collectAsState()
     val portraitPreview = preview?.let { it.height > it.width } ?: false
     val draft = if (portraitPreview) portraitDraft else landscapeDraft
@@ -85,7 +82,7 @@ internal fun YoutubeScreen(status: LiveStatus, onBack: () -> Unit, onVoiceSettin
         } else {
             // Keep JARVIS foreground until the service has created its VirtualDisplay.
             // Opening a third-party player is a separate user action and cannot tear down capture.
-            runCatching { TranslationService.startYoutube(context, data, asCrop(readCrop("landscape")), asCrop(readCrop("portrait"))) }.fold(
+            runCatching { TranslationService.startYoutube(context, data, asCrop(cropPreferences.read(portrait = false)), asCrop(cropPreferences.read(portrait = true))) }.fold(
                 onSuccess = { started ->
                     starting = started
                     if (!started) error = R.string.youtube_busy
@@ -118,8 +115,7 @@ internal fun YoutubeScreen(status: LiveStatus, onBack: () -> Unit, onVoiceSettin
             saved = false
         }
         SecondaryButton(stringResource(R.string.youtube_save_crop), Modifier.fillMaxWidth()) {
-            val key = if (portraitPreview) "portrait" else "landscape"
-            settings.edit().putString(key, draft.joinToString(",")).apply()
+            cropPreferences.save(portraitPreview, draft)
             if (active) TranslationService.youtubeRegion(crop, portraitPreview)
             saved = true
         }

@@ -17,6 +17,7 @@ import android.view.View
 import com.couchsubs.mobile.core.CropRegion
 import com.couchsubs.mobile.remoteplay.VideoFrame
 import com.couchsubs.mobile.ui.youtubePlayerIntent
+import com.couchsubs.mobile.settings.YoutubeCropPreferences
 import java.nio.ByteBuffer
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -32,25 +33,40 @@ internal class YoutubeRegionAndroidSmoke(private val instrumentation: Instrument
             lateinit var view: View
             instrumentation.runOnMainSync {
                 FramePreview.clear()
+                FramePreview.youtubeReset(clear = true)
                 view = probe.showRegionEditor()
             }
             val beforeConsent = awaitAspect(view, 16.0 / 9)
-            check(!LiveState.status.value.youtube && FramePreview.frame.value == null)
+            check(!LiveState.status.value.youtube && FramePreview.youtubeFrame.value == null)
             checkYellowOutline(probe, beforeConsent, CropRegion())
             dragRegion(beforeConsent)
             await("selection drag updates normalized crop") { probe.editedCrop.top < CropRegion().top }
             val edited = probe.editedCrop
             check(edited.top in 0.0..1.0 && edited.bottom in 0.0..1.0 && edited.top < edited.bottom)
             checkYellowOutline(probe, beforeConsent, edited)
-            for ((width, height) in listOf(72 to 128, 128 to 72)) {
-                instrumentation.runOnMainSync {
-                    FramePreview.clear()
-                    FramePreview.offer(VideoFrame(ByteBuffer.allocate(width * height), width, height, width),
-                        SystemClock.uptimeMillis(), retain = true)
-                }
-                checkYellowOutline(probe, awaitAspect(view, width.toDouble() / height), edited)
-                check(probe.editedCrop == edited)
-            }
+            val unrelatedFrame = frame(72, 128)
+            FramePreview.offer(unrelatedFrame, 500, retain = true)
+            val psPreview = checkNotNull(FramePreview.frame.value)
+            for (sample in 0L..3L) FramePreview.youtubeOffer(frame(128, 72), 1000 + sample * 250L) { true }
+            check(FramePreview.youtubeFrame.value == null) { "A preview appeared before its stable window" }
+            FramePreview.youtubeOffer(frame(128, 72), 2000) { true }
+            val frozenLandscape = checkNotNull(FramePreview.youtubeFrame.value)
+            checkYellowOutline(probe, awaitAspect(view, 16.0 / 9), edited)
+
+            // Returning to the editor must drop tentative frames and keep the confirmed landscape.
+            FramePreview.youtubeOffer(frame(128, 72), 2250) { true }
+            TranslationService.appReturned()
+            repeat(8) { FramePreview.youtubeOffer(frame(72, 128), 2500 + it * 250L) { true } }
+            check(FramePreview.youtubeFrame.value === frozenLandscape)
+            TranslationService.refreshYoutubePreview()
+            check(FramePreview.youtubeFrame.value === frozenLandscape) { "Refresh cleared the retained editor image" }
+            repeat(4) { FramePreview.youtubeOffer(frame(72, 128), 5000 + it * 250L) { true } }
+            FramePreview.youtubeOffer(frame(72, 128), 6000) { false }
+            check(FramePreview.youtubeFrame.value === frozenLandscape) { "An invisible frame refreshed the preview" }
+            FramePreview.youtubeOffer(frame(72, 128), 6000) { true }
+            checkYellowOutline(probe, awaitAspect(view, 9.0 / 16), edited)
+            check(probe.editedCrop == edited && FramePreview.frame.value === psPreview)
+            verifySavedProfiles(probe, edited)
             val video = "https://www.youtube.com/watch?v=AbCdef01_xY"
             for (player in listOf("com.google.android.youtube", "com.android.chrome")) {
                 val intent = youtubePlayerIntent(video, player)
@@ -61,6 +77,7 @@ internal class YoutubeRegionAndroidSmoke(private val instrumentation: Instrument
         activity?.let { probe ->
             instrumentation.runOnMainSync {
                 FramePreview.clear()
+                FramePreview.youtubeReset(clear = true)
                 probe.finish()
             }
         }
@@ -70,6 +87,27 @@ internal class YoutubeRegionAndroidSmoke(private val instrumentation: Instrument
         )
         instrumentation.finish(if (outcome.isSuccess) Activity.RESULT_OK else Activity.RESULT_CANCELED,
             Bundle().apply { putString("stream", "\n$message\n") })
+    }
+
+    private fun frame(width: Int, height: Int) =
+        VideoFrame(ByteBuffer.wrap(ByteArray(width * height) { 64 }), width, height, width)
+
+    private fun verifySavedProfiles(probe: Activity, edited: CropRegion) {
+        val preferences = YoutubeCropPreferences(probe)
+        val oldWide = preferences.read(portrait = false)
+        val oldTall = preferences.read(portrait = true)
+        val wide = doubleArrayOf(edited.top, edited.bottom, edited.left, edited.right)
+        val tall = doubleArrayOf(.52, .78, .04, .84)
+        try {
+            preferences.save(portrait = false, wide)
+            preferences.save(portrait = true, tall)
+            val reopened = YoutubeCropPreferences(probe)
+            check(reopened.read(portrait = false).contentEquals(wide))
+            check(reopened.read(portrait = true).contentEquals(tall))
+        } finally {
+            preferences.save(portrait = false, oldWide)
+            preferences.save(portrait = true, oldTall)
+        }
     }
 
     private fun awaitAspect(view: View, expected: Double): Rect {

@@ -83,7 +83,7 @@ class YoutubeStartupProbeActivity : ComponentActivity() {
             CouchSubsTheme(forceDark = true) {
                 var region by remember { mutableStateOf(CropRegion()) }
                 Box(Modifier.width(140.dp)) {
-                    RegionPreview(region, matchFrameAspect = true) {
+                    RegionPreview(region, matchFrameAspect = true, youtubePreview = true) {
                         region = it
                         editedCrop = it
                     }

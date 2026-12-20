@@ -15,6 +15,7 @@ import com.couchsubs.mobile.core.ProfessionalVoiceProvider
 import com.couchsubs.mobile.core.Reading
 import com.couchsubs.mobile.core.ReadyCue
 import com.couchsubs.mobile.core.ReadyDubbingResolver
+import com.couchsubs.mobile.core.ReadyResolution
 import com.couchsubs.mobile.core.TextLine
 import com.couchsubs.mobile.core.TextBox
 import com.couchsubs.mobile.core.YoutubeSubtitleGate
@@ -126,11 +127,13 @@ internal class ReadyDubbingAndroidSmoke(private val instrumentation: Instrumenta
             val translationCalls = AtomicInteger()
             val order = CopyOnWriteArrayList<Int>()
             val heard = CopyOnWriteArrayList<Int>()
+            val outcomes = CopyOnWriteArrayList<ReadyResolution>()
+            val failures = CopyOnWriteArrayList<String>()
             val dubber = PhoneDubber(context, paid)
             val player = ReadyPlayback(reopened, { dubber }, dubber::stop,
                 shown = { _, hit, _ -> order.add(hit.cue.order) },
                 translated = { error("Unexpected live translation") },
-                played = { heard.add(it.cue.order) })
+                played = { heard.add(it.cue.order) }, failed = { failures.add(it) }, diagnosed = { outcomes.add(it) })
             playback = player
             player.translator = TextTranslator {
                 translationCalls.incrementAndGet()
@@ -149,9 +152,9 @@ internal class ReadyDubbingAndroidSmoke(private val instrumentation: Instrumenta
                     TextLine("${cue.character}: ${cue.english}", TextBox(.13, .21 + index * .29, .87, .43 + index * .29), confidence = .99f)
                 }
                 val crop = crops[(rows.first().order / 2) % crops.size]
-                val accepted = youtubeGate.filter(Reading(text), crop, maxLines = 4, knownLocalCue = session::matches)
+                val accepted = youtubeGate.filter(Reading(text), crop, maxLines = 4, knownLocalCue = session::matchesYoutube)
                 check(accepted.lines.size == rows.size) { "Known cues disappeared in the selected capture region" }
-                session.observe(accepted, capturedAt++, fresh = true)
+                session.observe(accepted, capturedAt++, fresh = true, youtube = true)
             }
 
             val blocked = CountDownLatch(1)
@@ -169,6 +172,7 @@ internal class ReadyDubbingAndroidSmoke(private val instrumentation: Instrumenta
                 }
                 show(cues[0])
                 check(order.isEmpty() && translationCalls.get() == 0 && providerCalls.get() == 0)
+                check(failures == listOf("queue")) { "Incorrect ready queue diagnostic $failures" }
             } finally {
                 session.interrupt()
                 blocked.countDown()
@@ -186,9 +190,9 @@ internal class ReadyDubbingAndroidSmoke(private val instrumentation: Instrumenta
             check(order == (0..29).toList()) { "Collision groups changed order $order" }
             await("collision groups finish playing") { heard.size == 30 }
             session.observe(Reading(listOf(TextLine("Ada: This request is outside the fixture.", confidence = .99f))),
-                capturedAt++, fresh = true)
+                capturedAt++, fresh = true, youtube = true)
             session.observe(Reading(listOf(TextLine("Ada: This request is outside the fixture.", confidence = .99f))),
-                capturedAt++, fresh = true)
+                capturedAt++, fresh = true, youtube = true)
             check(translationCalls.get() == 0 && providerCalls.get() == 0)
 
             // Two distinct OCR views confirm the same-scene backward seek.
@@ -205,6 +209,22 @@ internal class ReadyDubbingAndroidSmoke(private val instrumentation: Instrumenta
             show(cues[0])
             await("reappearing PCM") { heard.size == 32 }
             session.interrupt()
+            val first = cues.first()
+            val words = first.english.split(' ')
+            val prefix = words.take(4).joinToString(" ")
+            val suffix = words.drop(4).joinToString(" ")
+            for ((index, fragment) in listOf(prefix, suffix).withIndex()) {
+                val raw = Reading(listOf(TextLine(fragment, TextBox(.11, .24, .82, .46), confidence = .99f)))
+                val accepted = youtubeGate.filter(raw, crops[0], knownLocalCue = session::matchesYoutube)
+                check(accepted.lines.size == 1)
+                session.observe(accepted, capturedAt + index * 190L, fresh = true, youtube = true)
+                if (index == 0) check(order.size == 32 && heard.size == 32)
+            }
+            capturedAt += 200
+            await("exact split cue plays local PCM") { heard.size == 33 }
+            check(heard.last() == first.order && outcomes.any { it is ReadyResolution.Hit } &&
+                outcomes.any { it === ReadyResolution.Miss })
+            session.interrupt()
             val missing = cues[28]
             val target = File(context.noBackupFilesDir, "ready-dubbing/$id/${pack.assets.getValue(missing.render).sha}.wav")
             val wav = target.readBytes()
@@ -213,7 +233,8 @@ internal class ReadyDubbingAndroidSmoke(private val instrumentation: Instrumenta
                 show(missing)
                 await("missing WAV fails closed") { reopened.state.value.selection.invalid }
                 check(ReadyPackStore(context).also { it.restore() }.state.value.selection.invalid)
-                check(heard.size == 32 && providerCalls.get() == 0 && translationCalls.get() == 0)
+                check(heard.size == 33 && providerCalls.get() == 0 && translationCalls.get() == 0)
+                check(failures == listOf("queue", "media")) { "Incorrect ready media diagnostic $failures" }
             } finally {
                 target.writeBytes(wav)
             }
