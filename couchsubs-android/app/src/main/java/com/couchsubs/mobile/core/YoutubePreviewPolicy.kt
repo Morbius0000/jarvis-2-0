@@ -52,7 +52,7 @@ internal class YoutubeFragments {
     private var pending: Fragment? = null
     fun reset(){ pending=null }
 
-    fun complete(key:String, box:TextBox, at:Long, known:Map<String,Int>): String? {
+    fun complete(key:String, box:TextBox, at:Long, known:Map<String,Int>, hasPrefix:(String)->Boolean = { prefix -> known.keys.any { it.startsWith("$prefix ") } }): String? {
         val before=pending
         pending=null
         if (key in known) return null
@@ -62,7 +62,7 @@ internal class YoutubeFragments {
             val joined="${before.key} $key"
             if(known[joined]==1) return joined
         }
-        if(key.length>=12 && key.count { it==' ' }>=1 && known.keys.any { it.startsWith("$key ") }) {
+        if(key.length>=12 && key.count { it==' ' }>=1 && hasPrefix(key)) {
             pending=if(before?.key==key && at-before.at<=450L) before else Fragment(key,box,at)
         }
         return null

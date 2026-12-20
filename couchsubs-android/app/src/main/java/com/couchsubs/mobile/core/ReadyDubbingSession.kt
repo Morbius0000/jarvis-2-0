@@ -10,6 +10,7 @@ internal class ReadyDubbingSession(
     private val admit: (ReadyDubbingPack, ReadyResolution.Hit, Long, Long) -> Boolean,
     private val fallback: (SpokenLine, Long, Long) -> Boolean,
     private val diagnosed: (ReadyResolution) -> Unit = {},
+    private val guardedFallback: ((SpokenLine, Long, Long, () -> Boolean) -> Boolean)? = null,
 ) {
     private data class Turn(val text: String, val speaker: String?, val confidence: Float) {
         val key = ReadyDubbingResolver.normalize(text)
@@ -29,8 +30,8 @@ internal class ReadyDubbingSession(
     private var pack: ReadyDubbingPack? = null
     private var hybrid = false
     private var resolver: ReadyDubbingResolver? = null
+    private var cueIndex: ReadyCueIndex? = null
     private var byText = emptyMap<String, List<ReadyCue>>()
-    private var sceneStarts = emptyMap<String, Int>()
     private var speakers = emptyMap<String, String>()
     private var anchor: ReadyCue? = null
     private var appearance = 0L
@@ -40,16 +41,22 @@ internal class ReadyDubbingSession(
     private var lastSeen = Long.MIN_VALUE
     private val fragments = YoutubeFragments()
     private var fragmentKeys = emptyMap<String,Int>()
+    private var prefixes = java.util.TreeSet<String>()
+    private var suffixes = java.util.TreeSet<String>()
+    private fun prefixExists(key: String): Boolean = prefixes.ceiling("$key ")?.startsWith("$key ") == true
+    private fun suffixExists(key: String): Boolean = suffixes.ceiling("${key.reversed()} ")?.startsWith("${key.reversed()} ") == true
 
-    fun select(next: ReadyDubbingPack?, allowHybrid: Boolean) {
-        if (pack === next && hybrid == allowHybrid) return
+    fun select(next: ReadyDubbingPack?, allowHybrid: Boolean, index: ReadyCueIndex? = null) {
+        if (pack === next && hybrid == allowHybrid && cueIndex === index) return
         pack = next
         hybrid = allowHybrid
-        resolver = next?.let { ReadyDubbingResolver(it.cues) }
+        cueIndex = index
+        resolver = next?.let { ReadyDubbingResolver(it.cues, index) }
         byText = next?.cues.orEmpty().groupBy { ReadyDubbingResolver.normalize(it.english) }
         fragmentKeys = byText.mapValues { it.value.size }
+        prefixes = java.util.TreeSet(fragmentKeys.keys)
+        suffixes = java.util.TreeSet(fragmentKeys.keys.map(String::reversed))
         fragments.reset()
-        sceneStarts = next?.cues.orEmpty().groupBy { it.scene }.mapValues { (_, cues) -> cues.minOf { it.order } }
         val names = next?.cues.orEmpty().map { it.character }.distinct()
         speakers = names.associateBy(ReadyDubbingResolver::normalize) +
             names.groupBy { ReadyDubbingResolver.normalize(it).substringBefore(' ') }
@@ -82,7 +89,7 @@ internal class ReadyDubbingSession(
         if (turns.any { it.key in byText }) return true
         val candidate = turns.singleOrNull() ?: return false
         if (candidate.speaker != null || candidate.confidence < .85f || candidate.key.length < 6) return false
-        return fragmentKeys.keys.any { it.startsWith("${candidate.key} ") || it.endsWith(" ${candidate.key}") }
+        return prefixExists(candidate.key) || suffixExists(candidate.key)
     }
 
     fun observe(reading: Reading, capturedAt: Long, fresh: Boolean, youtube: Boolean = false) {
@@ -97,7 +104,7 @@ internal class ReadyDubbingSession(
         var completed = false
         val turns = if (youtube && fresh && turn != null && turn.speaker == null && fragmentBox != null &&
             turn.confidence >= .85f) {
-            val key = fragments.complete(turn.key, fragmentBox, capturedAt, fragmentKeys)
+            val key = fragments.complete(turn.key, fragmentBox, capturedAt, fragmentKeys, ::prefixExists)
             if(key != null) {
                 completed = true
                 listOf(turn.copy(text = byText.getValue(key).single().english))
@@ -146,7 +153,6 @@ internal class ReadyDubbingSession(
             if (turn.speaker != null) event.speaker = turn.speaker
             if (fresh) event.observations++
             fun mark(decision: ReadyResolution) {
-                if (!youtube) return
                 val tag = when(decision) {
                     is ReadyResolution.Hit -> "hit"
                     ReadyResolution.Miss -> "miss"
@@ -155,33 +161,51 @@ internal class ReadyDubbingSession(
                 }
                 if (event.lastDecision != tag) { event.lastDecision = tag; diagnosed(decision) }
             }
-            val exact = byText[turn.key].orEmpty()
-            val candidate = exact.singleOrNull()
+            val exact = cueIndex?.exact(turn.key) ?: byText[turn.key].orEmpty()
+            if (exact.size > ReadyCueIndex.LIMIT) { ReadyDiagnostics.count("index_overflow"); mark(ReadyResolution.Ambiguous); continue }
+            val observedSpeaker = event.speaker
+            val speaker = observedSpeaker?.let { speakers[ReadyDubbingResolver.normalize(it)] }
+            if (observedSpeaker != null && speaker == null) {
+                ReadyDiagnostics.count("speaker_conflict"); mark(ReadyResolution.Ambiguous); continue
+            }
+            val relevant = if (speaker == null) exact else exact.filter { it.character == speaker }
+            if (exact.isNotEmpty() && relevant.isEmpty()) {
+                ReadyDiagnostics.count("speaker_conflict"); mark(ReadyResolution.Ambiguous); continue
+            }
+            val candidate = relevant.singleOrNull()
             val previous = anchor
-            val scene = exact.map { it.scene }.distinct().singleOrNull() ?: previous?.scene
-            if (scene == null) { mark(if(exact.isEmpty()) ReadyResolution.Miss else ReadyResolution.Ambiguous); continue }
-            if (turn.speaker != null && speakers[ReadyDubbingResolver.normalize(turn.speaker)] == null) { mark(ReadyResolution.Ambiguous); continue }
-            val speaker = turn.speaker?.let { speakers[ReadyDubbingResolver.normalize(it)] }
-            if (speaker != null && exact.isNotEmpty() && exact.none { it.character == speaker }) { mark(ReadyResolution.Ambiguous); continue }
-            if (youtube && previous == null && speaker == null && (turn.key.length < 10 || !turn.key.contains(' '))) {
+            val scene = relevant.map { it.scene }.distinct().singleOrNull() ?: previous?.scene
+            if (scene == null) {
+                ReadyDiagnostics.count("no_scene"); mark(if (exact.isEmpty()) ReadyResolution.Miss else ReadyResolution.Ambiguous); continue
+            }
+            if (speaker == null && ReadyDubbingResolver.isGeneric(turn.key) &&
+                (previous == null || scene != previous.scene || relevant.none { it.predecessor == previous.id })) {
                 mark(ReadyResolution.Ambiguous); continue
             }
-
             val backward = candidate != null && previous != null && scene == previous.scene && candidate.order < previous.order
-            if (backward && event.observations < 2) continue
             val crossesScene = previous != null && scene != previous.scene
-            val atSceneStart = exact.isNotEmpty() && exact.minOf { it.order } == sceneStarts[scene]
-            val sharedOpening = atSceneStart && exact.size == 2 && exact.map { it.render }.distinct().size == 1 &&
-                exact.maxOf { it.order } - exact.minOf { it.order } == 1
-            if (crossesScene && candidate == null && !sharedOpening) continue
+            if (crossesScene && candidate == null) { mark(ReadyResolution.Ambiguous); continue }
+            val linkedTransition = crossesScene && candidate?.predecessor == previous?.id
+            if ((backward || (crossesScene && !linkedTransition)) &&
+                (!fresh || event.observations < 2 || turn.confidence < .85f)) {
+                mark(ReadyResolution.Ambiguous); continue
+            }
             if (crossesScene || backward) advance()
 
             val observedAnchor = anchor?.takeUnless { disappeared && candidate?.id == it.id }?.id
+            val matchStarted = System.nanoTime()
             val resolution = matcher.resolve(turn.text, epoch, event.number, scene, speaker,
-                observedAnchor ?: "scene-start".takeIf { atSceneStart }, turn = event.slot)
+                observedAnchor, turn = event.slot)
+            ReadyDiagnostics.record("match", (System.nanoTime() - matchStarted) / 1_000_000)
+            if (resolution is ReadyResolution.Hit && resolution.fuzzy &&
+                (turn.confidence < .85f || event.observations < 2)) {
+                mark(ReadyResolution.Ambiguous)
+                continue
+            }
             mark(resolution)
             when (resolution) {
                 is ReadyResolution.Hit -> {
+                    ReadyDiagnostics.cue("matched", resolution.cue.id, resolution.cue.order, capturedAt)
                     if (admit(current, resolution, epoch, capturedAt)) {
                         check(matcher.commit(epoch, event.number, event.slot))
                         anchor = resolution.cue
@@ -194,8 +218,13 @@ internal class ReadyDubbingSession(
                     // are all required before a single independently parsed turn can leave the device.
                     if (!completed && turns.size == 1 && speaker != null && anchor != null && turn.confidence >= .85f &&
                         event.observations >= 2 && turn.key.count { it == ' ' } >= 3 &&
-                        resolution.allowsLiveFallback(hybrid) && byText.keys.none { near(it, turn.key) }) {
-                        if (fallback(SpokenLine(turn.text, "", speaker), epoch, capturedAt)) {
+                        resolution.allowsLiveFallback(hybrid)) {
+                        val snapshot = byText.keys
+                        val allowed = { snapshot.none { near(it, turn.key) } }
+                        val line = SpokenLine(turn.text, "", speaker)
+                        val accepted = guardedFallback?.invoke(line, epoch, capturedAt, allowed)
+                            ?: (allowed() && fallback(line, epoch, capturedAt))
+                        if (accepted) {
                             check(matcher.commit(epoch, event.number, event.slot))
                         }
                         event.terminal = true

@@ -2,6 +2,7 @@
 package com.couchsubs.mobile.service
 
 import android.util.Log
+import com.couchsubs.mobile.core.ReadyDiagnostics
 import com.couchsubs.mobile.core.ReadyDubbingPack
 import com.couchsubs.mobile.core.ReadyDubbingSession
 import com.couchsubs.mobile.core.ReadyPcmCache
@@ -24,6 +25,7 @@ internal class ReadyPlayback(
     private val played: (ReadyResolution.Hit) -> Unit = {},
     private val failed: (String) -> Unit = {},
     diagnosed: (ReadyResolution) -> Unit = {},
+    private val shownText: (ReadyDubbingPack, ReadyResolution.Hit, Long) -> Unit = { _, _, _ -> },
 ) {
     private val cache = ReadyPcmCache()
     private val warm = ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS, ArrayBlockingQueue(1),
@@ -31,15 +33,22 @@ internal class ReadyPlayback(
     private val translations = ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS, ArrayBlockingQueue(2),
         { Thread(it, "JARVIS hybrid translation").apply { isDaemon = true } })
     @Volatile private var ticket = Any()
-    private var selection = ReadyPackStore.Selection(null)
-    var translator: TextTranslator? = null
-    val session = ReadyDubbingSession(::cancel, ::admit, ::fallback, diagnosed)
+    @Volatile private var selection = ReadyPackStore.Selection(null)
+    @Volatile private var packVoices = emptyMap<String, String>()
+    @Volatile var translator: TextTranslator? = null
+    val session = ReadyDubbingSession(::cancel, ::admit, { _, _, _ -> false }, diagnosed, ::fallback)
 
     fun refresh(next: ReadyPackStore.Selection): Boolean {
         if (selection == next) return false
+        if (selection.pack !== next.pack) {
+            packVoices = next.pack?.cues.orEmpty().groupBy { it.character }
+                .mapNotNull { (name, rows) -> rows.map { it.voiceId }.distinct().singleOrNull()?.let { name to it } }
+                .toMap()
+        }
         selection = next
+        next.pack?.let { ReadyDiagnostics.pack(it.cues.size, it.assets.values.map { asset -> asset.sha }.distinct().size) }
         val before = session.epoch
-        session.select(next.pack, next.hybrid)
+        session.select(next.pack, next.hybrid, next.index)
         if (session.epoch == before) session.interrupt()
         return true
     }
@@ -56,6 +65,17 @@ internal class ReadyPlayback(
         val token = ticket
         val expected = selection
         fun current() = ticket === token && store.state.value.selection == expected
+        if (!current()) return false
+        if (!hit.cue.hasWav) {
+            ReadyDiagnostics.count("ready_text")
+            val output = SpokenLine(hit.cue.english, hit.cue.turkish, hit.cue.character)
+            shownText(pack, hit, capturedAt)
+            if (current()) dubber().let {
+                it.speakReadyText(output, hit.cue.voiceId, capturedAt, it.readyVersion(), ::current,
+                    allowNewAudio = expected.hybrid, preserveKnown = true)
+            }
+            return true // Text is a terminal local match; it can never fall through to translation.
+        }
         val asset = pack.assets.getValue(hit.cue.render)
         val phone = dubber()
         // Copy a warm hit for the immediately upcoming line before the next prediction replaces it.
@@ -63,35 +83,38 @@ internal class ReadyPlayback(
         val admitted = phone.enqueueReady(asset, capturedAt, ::current,
             load = { cached ?: cache.read(epoch, pack.id, hit.cue.render) ?: pack.pcm(hit.cue.render) },
             onInvalidMedia = { if(current()) failed("media"); store.mediaFailed(pack) },
-            onPlayed = { if(current()) played(hit) },
-            onPlaybackFailed = { if(current()) failed("playback") })
+            onPlayed = { if(current()) { ReadyDiagnostics.cue("completed", hit.cue.id, hit.cue.order, capturedAt); played(hit) } },
+            onPlaybackFailed = { if(current()) failed("playback") },
+            onStale = { if (current()) failed("stale") })
         if (!admitted) {
             if(current()) failed("queue")
             Log.w(TAG, "Ready cue rejected: id=${hit.cue.id} order=${hit.cue.order}")
             return false
         }
+        ReadyDiagnostics.cue("queued", hit.cue.id, hit.cue.order, capturedAt)
         Log.d(TAG, "Ready cue queued: id=${hit.cue.id} order=${hit.cue.order}")
         warm.execute { cache.warm(epoch, pack, hit.prefetch) }
         shown(pack, hit, capturedAt)
         return true
     }
 
-    private fun fallback(line: SpokenLine, epoch: Long, capturedAt: Long): Boolean {
+    private fun fallback(line: SpokenLine, epoch: Long, capturedAt: Long, safe: () -> Boolean): Boolean {
         val engine = translator ?: return false
         val expected = selection.takeIf { it.hybrid && it.pack != null } ?: return false
         val token = ticket
         val phone = dubber()
         val version = phone.readyVersion()
+        val approvedVoice = packVoices[line.speaker] ?: return false
         fun current() = ticket === token && store.state.value.selection == expected &&
             phone.readyVersion() == version && monotonicClock() - capturedAt < 5_000
         if (session.epoch != epoch || !current()) return false
         return try {
             translations.execute {
-                if (!current()) return@execute
+                if (!current() || !safe() || !current() || !phone.canSendHybrid(line, approvedVoice)) return@execute
                 val text = runCatching { engine.translate(line.english) }.getOrNull()?.trim().orEmpty()
                 if (text.isEmpty() || !current()) return@execute
                 val output = line.copy(turkish = text)
-                phone.speakHybrid(output, capturedAt, version)
+                phone.speakReadyText(output, approvedVoice, capturedAt, version, ::current)
                 if (current()) translated(output)
             }
             true

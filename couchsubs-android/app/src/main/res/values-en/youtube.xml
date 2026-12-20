@@ -44,4 +44,8 @@
     <string name="youtube_return_selected">Return to selected player</string>
     <string name="youtube_return_previous">Return to previous screen</string>
     <string name="youtube_ready_filtered">OCR frames rejected by the region filter: %1$d</string>
+    <string name="youtube_acceptance_show">Prologue diagnostics report</string>
+    <string name="youtube_acceptance_copy">Copy report</string>
+    <string name="youtube_acceptance_reset">Reset measurements</string>
+    <string name="youtube_ready_failure_stale">A ready line was skipped because its playback window expired.</string>
 </resources>

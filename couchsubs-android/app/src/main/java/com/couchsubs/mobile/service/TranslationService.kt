@@ -561,22 +561,27 @@ class TranslationService : Service() {
     private var youtubeCrops = com.couchsubs.mobile.core.YoutubeCropProfiles(CropRegion())
     private val youtubeSubtitles = YoutubeSubtitleGate()
 
+    private val readyDiagnostics get() = com.couchsubs.mobile.core.ReadyDiagnostics
     private var readySettingsJob: kotlinx.coroutines.Job? = null
     private val readyPlayback by lazy {
         ReadyPlayback(Services.readyPacks, { Services.dubber }, { Services.dubberIfCreated?.stop() },
             shown = { pack, hit, capturedAt ->
+                if (!destroyed) readyDiagnostics.count("queued")
                 if (youtube && !destroyed) LiveState.update { it.copy(youtubeReadyQueued = it.youtubeReadyQueued + 1) }
-                val cue = hit.cue
-                detector.noteDialogue()
-                val number = (com.couchsubs.mobile.core.monotonicClock() - capturedAt).toInt().coerceAtLeast(0)
-                server?.sendSubtitle(cue.turkish, SubtitlePipeline.readingTime(cue.turkish))
-                LiveState.shown(com.couchsubs.mobile.core.ShownPair(cue.english, cue.turkish, "paket", pack.id,
-                    totalMs = number, displayOnly = true), pack.title)
+                showReadyCue(pack, hit, capturedAt)
             },
             translated = { line -> server?.sendSubtitle(line.turkish, SubtitlePipeline.readingTime(line.turkish)) },
-            played = { if(youtube && !destroyed) LiveState.update { it.copy(youtubeReadyPlayed = it.youtubeReadyPlayed + 1) } },
-            failed = { reason -> if(youtube && !destroyed) LiveState.update { it.copy(youtubeReadyFailure = reason) } },
-            diagnosed = { outcome -> if(youtube && !destroyed) LiveState.update {
+            shownText = ::showReadyCue,
+            played = { if (!destroyed) readyDiagnostics.count("completed"); if(youtube && !destroyed) LiveState.update { it.copy(youtubeReadyPlayed = it.youtubeReadyPlayed + 1) } },
+            failed = { reason -> if (!destroyed) readyDiagnostics.count("failure_$reason"); if(youtube && !destroyed) LiveState.update { it.copy(youtubeReadyFailure = reason) } },
+            diagnosed = { outcome ->
+                if (!destroyed) when (outcome) {
+                    is com.couchsubs.mobile.core.ReadyResolution.Hit -> readyDiagnostics.count("hit")
+                    com.couchsubs.mobile.core.ReadyResolution.Miss -> readyDiagnostics.count("miss_unknown")
+                    com.couchsubs.mobile.core.ReadyResolution.Ambiguous -> readyDiagnostics.count("ambiguous")
+                    else -> Unit
+                }
+                if(youtube && !destroyed) LiveState.update {
                 when(outcome) {
                     is com.couchsubs.mobile.core.ReadyResolution.Hit -> it.copy(youtubeReadyHits = it.youtubeReadyHits + 1)
                     com.couchsubs.mobile.core.ReadyResolution.Miss -> it.copy(youtubeReadyMisses = it.youtubeReadyMisses + 1)
@@ -584,6 +589,16 @@ class TranslationService : Service() {
                     else -> it
                 }
             } })
+    }
+
+    private fun showReadyCue(pack: com.couchsubs.mobile.core.ReadyDubbingPack,
+                             hit: com.couchsubs.mobile.core.ReadyResolution.Hit, capturedAt: Long) {
+        val cue = hit.cue
+        detector.noteDialogue()
+        val number = (com.couchsubs.mobile.core.monotonicClock() - capturedAt).toInt().coerceAtLeast(0)
+        server?.sendSubtitle(cue.turkish, SubtitlePipeline.readingTime(cue.turkish))
+        LiveState.shown(com.couchsubs.mobile.core.ShownPair(cue.english, cue.turkish, "paket", pack.id,
+            totalMs = number, displayOnly = true), pack.title)
     }
 
     private fun readyMode() = !demo && Services.readyPacks.state.value.selection.id != null
@@ -2337,6 +2352,11 @@ class TranslationService : Service() {
                 val active = syncReadySelection()
                 if (destroyed || frameGeneration != sourceGeneration || readyEpoch != readyPlayback.session.epoch ||
                     (youtube && (youtubePaused || youtubeUiVisible || captureEpoch != youtubeEpoch))) return
+                if (active && freshOcrMs != null) {
+                    readyDiagnostics.count("ocr_attempt")
+                    if (result.lines.isNotEmpty()) readyDiagnostics.count("ocr_nonempty")
+                    readyDiagnostics.record("ocr", freshOcrMs.toLong())
+                }
                 if (youtube && !reused) LiveState.update { it.copy(youtubeReadyOcr =
                     result.lines.joinToString(" / ") { line -> line.text }.take(240)) }
                 if (youtube && !admitsYoutubeSubtitles(result, capturedAt)) return
@@ -2347,6 +2367,8 @@ class TranslationService : Service() {
                         val reading = if (youtube) youtubeSubtitles.filter(result, area.box, maxLines = 4,
                             knownLocalCue = readyPlayback.session::matchesYoutube)
                         else result.subtitleBlock(area.box, rapidDialogue = readyPlayback.session::matches)
+                        if (!reused && result.lines.isNotEmpty() && reading.lines.isEmpty())
+                            readyDiagnostics.count("region_filtered")
                         if (youtube && !reused && result.lines.isNotEmpty() && reading.lines.isEmpty())
                             LiveState.update { it.copy(youtubeReadyFiltered = it.youtubeReadyFiltered + 1) }
                         readyPlayback.session.observe(reading, capturedAt, fresh = !reused, youtube = youtube)

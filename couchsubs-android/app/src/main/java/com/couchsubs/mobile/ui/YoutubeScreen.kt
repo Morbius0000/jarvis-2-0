@@ -54,6 +54,7 @@ internal fun YoutubeScreen(status: LiveStatus, onBack: () -> Unit, onVoiceSettin
     val canonical = YoutubeVideoLink.canonical(url)
     var error by rememberSaveable { mutableStateOf<Int?>(null) }
     var starting by rememberSaveable { mutableStateOf(false) }
+    var acceptance by remember { mutableStateOf<String?>(null) }
     val active = status.running && status.youtube
     val ready = active && status.youtubeProjectionReady
     LaunchedEffect(starting, ready, status.error) {
@@ -163,6 +164,7 @@ internal fun YoutubeScreen(status: LiveStatus, onBack: () -> Unit, onVoiceSettin
                 Text(stringResource(when(it) {
                     "media" -> R.string.youtube_ready_media_error
                     "queue" -> R.string.youtube_ready_queue_error
+                    "stale" -> R.string.youtube_ready_failure_stale
                     else -> R.string.youtube_ready_play_error
                 }))
             }
@@ -179,6 +181,20 @@ internal fun YoutubeScreen(status: LiveStatus, onBack: () -> Unit, onVoiceSettin
                 SecondaryButton(stringResource(R.string.youtube_pause), Modifier.fillMaxWidth()) { TranslationService.pauseYoutube(true) }
             }
             SecondaryButton(stringResource(R.string.stop), Modifier.fillMaxWidth()) { TranslationService.stop(context) }
+        }
+        SecondaryButton(stringResource(R.string.youtube_acceptance_show), Modifier.fillMaxWidth()) {
+            acceptance = com.couchsubs.mobile.core.ReadyDiagnostics.report()
+        }
+        acceptance?.let { report ->
+            SecondaryButton(stringResource(R.string.youtube_acceptance_copy), Modifier.fillMaxWidth()) {
+                context.getSystemService(android.content.ClipboardManager::class.java)
+                    ?.setPrimaryClip(android.content.ClipData.newPlainText("JARVIS Ready Diagnostics", report))
+            }
+            SecondaryButton(stringResource(R.string.youtube_acceptance_reset), Modifier.fillMaxWidth()) {
+                com.couchsubs.mobile.core.ReadyDiagnostics.reset()
+                acceptance = com.couchsubs.mobile.core.ReadyDiagnostics.report()
+            }
+            Text(report.lineSequence().take(26).joinToString("\n"))
         }
     }
 }

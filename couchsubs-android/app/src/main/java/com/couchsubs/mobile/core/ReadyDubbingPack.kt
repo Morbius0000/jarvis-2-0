@@ -17,10 +17,12 @@ internal data class ReadyCue(
     val id: String, val english: String, val turkish: String, val scene: String,
     val order: Int, val character: String, val voiceId: String, val render: String,
     val predecessor: String?, val next: List<String>
-)
+) {
+    val hasWav get() = render.isNotEmpty()
+}
 internal data class ReadyAsset(val sha: String, val byteCount: Int, val rate: Int, val samples: Int)
 internal sealed interface ReadyResolution {
-    data class Hit(val cue: ReadyCue, val prefetch: List<String>) : ReadyResolution
+    data class Hit(val cue: ReadyCue, val prefetch: List<String>, val fuzzy: Boolean = false) : ReadyResolution
     data object Miss : ReadyResolution
     data object Ambiguous : ReadyResolution
     data object AlreadyPlayed : ReadyResolution
@@ -41,6 +43,7 @@ internal class ReadyDubbingPack private constructor(
     }
     companion object {
         private const val limit = 4 * 1024 * 1024
+        private const val manifestLimit = 24 * 1024 * 1024
         private const val archiveLimit = 128L * 1024 * 1024
         private val shaPattern = Regex("[0-9a-f]{64}")
         private val safePath = Regex("[A-Za-z0-9_. /-]{1,180}")
@@ -88,9 +91,11 @@ internal class ReadyDubbingPack private constructor(
         private data class PackIndex(val id:String,val title:String,val cues:List<ReadyCue>,val assets:Map<String,ReadyAsset>)
         private fun parseIndex(manifest: ByteArray, readWav:(String,ReadyAsset)->ByteArray):PackIndex {
             val m = JSONObject(manifest.toString(Charsets.UTF_8))
-            require(m.getString("schema") in setOf("jarvis.gta-vi.prologue.dub.1","jarvis.ready-dubbing.1"))
+            val modern = m.getString("schema") == "jarvis.ready-dubbing.2"
+            require(modern || m.getString("schema") in setOf("jarvis.gta-vi.prologue.dub.1","jarvis.ready-dubbing.1"))
             val id=sha(manifest); val assets=m.getJSONObject("assets"); val rows=m.getJSONArray("cues")
-            require(assets.length() in 1..1024 && rows.length() in assets.length()..10000)
+            require(assets.length() in (if (modern) 0 else 1)..1024 &&
+                rows.length() in maxOf(1, assets.length())..(if (modern) 50_000 else 10_000))
             val zAssets=assets.keys().asSequence().associateWith { k ->
                 val a=assets.getJSONObject(k); val w=a.getJSONObject("playback_wav")
                 val f=ReadyAsset(w.getString("sha256"),w.getInt("length_bytes"),w.getInt("sample_rate_hz"),w.getInt("sample_count"))
@@ -102,11 +107,21 @@ internal class ReadyDubbingPack private constructor(
                 f
             }
             val cues=(0 until rows.length()).map { i ->
-                val r=rows.getJSONObject(i); val render=r.getString("render_ref"); val a=assets.getJSONObject(render)
-                require(r.getString("voice_id")==a.getString("voice_id") &&
-                    r.getString("turkish")==a.getString("spoken_turkish") &&
-                    r.getJSONObject("wav").getString("sha256")==zAssets.getValue(render).sha &&
-                    r.getJSONObject("wav").getString("path")==a.getJSONObject("playback_wav").getString("path"))
+                val r=rows.getJSONObject(i)
+                val render = if (modern && r.isNull("render_ref")) "" else r.getString("render_ref")
+                if (render.isNotEmpty() || !modern) {
+                    val a=assets.getJSONObject(render)
+                    require(r.getString("voice_id")==a.getString("voice_id") &&
+                        r.getString("turkish")==a.getString("spoken_turkish") &&
+                        r.getJSONObject("wav").getString("sha256")==zAssets.getValue(render).sha &&
+                        r.getJSONObject("wav").getString("path")==a.getJSONObject("playback_wav").getString("path"))
+                } else {
+                    require(r.isNull("render_ref") && r.isNull("wav"))
+                    require(r.getString("turkish").isNotBlank() && r.getString("voice_id").isNotBlank())
+                }
+                if (modern) require(r.getString("english_original").length in 1..512 &&
+                    r.getString("turkish").length in 1..1024 && r.getString("line_id").length in 1..160 &&
+                    r.getString("character").length in 1..120 && r.getString("scene").length in 1..160)
                 require(ReadyDubbingResolver.normalize(r.getString("english_original"))==r.getString("ocr_key"))
                 val next=r.getJSONArray("prefetch_candidates")
                 require(next.length()<=16)
@@ -116,7 +131,7 @@ internal class ReadyDubbingPack private constructor(
                     (0 until next.length()).map(next::getString))
             }
             require(cues.all { it.id.isNotBlank() && it.scene.isNotBlank() && it.character.isNotBlank() && it.order>=0 })
-            require(cues.map { it.render }.toSet()==zAssets.keys)
+            require(cues.filter { it.hasWav }.map { it.render }.toSet()==zAssets.keys)
             ReadyDubbingResolver(cues)
             return PackIndex(id,m.optString("title",if (m.getString("schema")=="jarvis.gta-vi.prologue.dub.1") "GTA VI Prologue" else "Hazır dublaj"),cues,zAssets)
         }
@@ -126,7 +141,7 @@ internal class ReadyDubbingPack private constructor(
             require(Files.isDirectory(isolatedRoot.toPath(),LinkOption.NOFOLLOW_LINKS))
             val dest=File(isolatedRoot,id)
             require(Files.isDirectory(dest.toPath(),LinkOption.NOFOLLOW_LINKS))
-            val manifest=readLocal(File(dest,"manifest.json"),limit)
+            val manifest=readLocal(File(dest,"manifest.json"),manifestLimit)
             require(sha(manifest)==id)
             val index=parseIndex(manifest) { _,a -> readLocal(File(dest,"${a.sha}.wav"),a.byteCount) }
             return ReadyDubbingPack(index.id,index.title,index.cues,index.assets,dest)
@@ -143,7 +158,7 @@ internal class ReadyDubbingPack private constructor(
                     require(entries.sumOf { it.size } <= archiveLimit)
                     fun member(n: String,max: Int) = zip.getEntry(n).also { require(it!=null && it.size<=max) }
                         .let { zip.getInputStream(it).use { s -> readBounded(s,max) } }
-                    val manifest = member("manifest.json",limit)
+                    val manifest = member("manifest.json",manifestLimit)
                     val index=parseIndex(manifest) { path,asset ->
                         member(path,asset.byteCount).also { File(staging,"${asset.sha}.wav").writeBytes(it) }
                     }
@@ -158,14 +173,15 @@ internal class ReadyDubbingPack private constructor(
     }
 }
 
-internal class ReadyDubbingResolver(cues: List<ReadyCue>) {
+internal class ReadyDubbingResolver(cues: List<ReadyCue>, private val index: ReadyCueIndex? = null) {
     private val ids=cues.associateBy { it.id }
-    private val text=cues.groupBy { normalize(it.english) }
+    private val text=if (index==null) cues.groupBy { normalize(it.english) } else null
+    private fun exact(k: String) = index?.exact(k) ?: text?.get(k).orEmpty()
     private var epoch=Long.MIN_VALUE
     private var committed=Long.MIN_VALUE
     private var committedTurn=-1
     init {
-        require(cues.isNotEmpty() && cues.size==ids.size && text.keys.none(String::isBlank))
+        require(cues.isNotEmpty() && cues.size==ids.size && cues.none { normalize(it.english).isBlank() })
         require(cues.map { it.scene to it.order }.distinct().size==cues.size)
     }
     /** Advance even before the first OCR frame after a seek or scene reset. */
@@ -182,23 +198,33 @@ internal class ReadyDubbingResolver(cues: List<ReadyCue>) {
         activate(generation)
         if(appearance<committed || (appearance==committed && turn<=committedTurn))return ReadyResolution.AlreadyPlayed
         val k=normalize(english.take(512))
-        var candidates=text[k].orEmpty()
+        val exact=exact(k)
+        if (exact.size > ReadyCueIndex.LIMIT) return ReadyResolution.Ambiguous
+        val explicit = speaker?.let(::normalize)
+        val knownExact = if (explicit == null) exact else exact.filter { normalize(it.character) == explicit }
+        if (exact.isNotEmpty() && knownExact.isEmpty()) return ReadyResolution.Ambiguous
+        var candidates=knownExact
         if((candidates.size>1 || trustedOrder!=null) && (scene==null || (anchor==null && trustedOrder==null)))return ReadyResolution.Ambiguous
         if(candidates.isEmpty() && trustedOrder!=null)return ReadyResolution.Ambiguous
         if(candidates.isEmpty() && scene!=null && k.length>=18 && k.count { it==' ' }>=3){
-            candidates=text.asSequence().filter { (t,c) -> c.size==1 && c[0].scene==scene && oneEdit(k,t) }
-                .map { it.value[0] }.take(2).toList()
-            if(candidates.size>1)return ReadyResolution.Ambiguous
+            val nearby=index?.nearby(k,scene)
+            if (nearby != null && nearby.size > ReadyCueIndex.LIMIT) return ReadyResolution.Ambiguous
+            candidates=if (nearby != null) nearby.filter { oneEdit(k,normalize(it.english)) }.take(2)
+            else text.orEmpty().asSequence().filter { (t,_) -> oneEdit(k,t) }
+                .flatMap { it.value.asSequence().filter { row -> row.scene == scene } }.take(2).toList()
+            if (candidates.size > 1 ||
+                candidates.singleOrNull()?.let { exact(normalize(it.english)).size != 1 } == true)
+                return ReadyResolution.Ambiguous
         }
         if(candidates.isEmpty())return ReadyResolution.Miss
-        if(scene==null && (k.length<10 || k.count { it==' ' }<1))return ReadyResolution.Ambiguous
+
         candidates=candidates.filter { (scene==null || it.scene==scene) &&
             (speaker==null || normalize(it.character)==normalize(speaker)) }
         val previous=anchor?.let(ids::get)
         if(previous!=null && scene!=null && previous.scene!=scene)return ReadyResolution.Ambiguous
         if(previous!=null && scene!=null)candidates=candidates.filter { it.order>previous.order }
         if(trustedOrder!=null)candidates=candidates.filter { it.order==trustedOrder }
-        else if(text[k].orEmpty().size>1) {
+        else if(knownExact.size>1) {
             if(previous!=null && previous.scene==scene){
                 // Only exact duplicates: one observed predecessor or one missing link.
                 // If both paths yield possible rows, abstain; a closer guess is unsafe.
@@ -207,16 +233,14 @@ internal class ReadyDubbingResolver(cues: List<ReadyCue>) {
                     cue.predecessor==previous.id || (skipped!=null && skipped.scene==scene &&
                         skipped.order>previous.order && skipped.order<cue.order && skipped.predecessor==previous.id)
                 }
-            } else if(anchor=="scene-start" && candidates.size==2 &&
-                candidates[0].render==candidates[1].render &&
-                candidates.maxOf { it.order }-candidates.minOf { it.order }==1 &&
-                candidates.minOf { it.order }==ids.values.filter { it.scene==scene }.minOfOrNull { it.order }) {
-                candidates=listOf(candidates.minBy { it.order })
             } else return ReadyResolution.Ambiguous
         }
         val row=candidates.singleOrNull() ?: return ReadyResolution.Ambiguous
-        return ReadyResolution.Hit(row,row.next.mapNotNull { ids[it]?.takeIf { n -> n.scene==row.scene }?.render }
-            .filter { it!=row.render }.distinct().take(3))
+        if (trustedOrder == null && explicit == null && isGeneric(k) &&
+            (previous == null || previous.scene != row.scene || row.predecessor != previous.id))
+            return ReadyResolution.Ambiguous
+        return ReadyResolution.Hit(row,row.next.mapNotNull { ids[it]?.takeIf { n -> n.scene==row.scene && n.hasWav }?.render }
+            .filter { it!=row.render }.distinct().take(3), fuzzy = exact.isEmpty())
     }
     @Synchronized fun commit(generation: Long,appearance: Long,turn:Int=0): Boolean {
         require(appearance>=0 && turn in 0..31)
@@ -224,6 +248,7 @@ internal class ReadyDubbingResolver(cues: List<ReadyCue>) {
         committed=appearance;committedTurn=turn;return true
     }
     companion object {
+        fun isGeneric(key: String) = key.length < 10 || !key.contains(' ')
         private val separators=Regex("[^\\p{L}\\p{N}]+")
         fun normalize(value:String)=Normalizer.normalize(value,Normalizer.Form.NFKC).lowercase(Locale.ROOT)
             .replace("'","").replace("’","").replace(separators," ").trim()

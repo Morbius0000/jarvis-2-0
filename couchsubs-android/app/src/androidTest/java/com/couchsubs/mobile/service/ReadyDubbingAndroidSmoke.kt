@@ -58,6 +58,10 @@ internal class ReadyDubbingAndroidSmoke(private val instrumentation: Instrumenta
             check(!selection.hybrid && !selection.invalid)
             val pack = checkNotNull(selection.pack)
             check(pack.pcm(pack.cues.first().render).isNotEmpty())
+            val index = checkNotNull(selection.index)
+            val first = pack.cues.first()
+            check(index.exact(ReadyDubbingResolver.normalize(first.english)).any { it.id == first.id })
+            check(index.exact("not present in the fixture").isEmpty())
             Services.readyPacks.select(null)
         }
         val message = outcome.fold({ "PASS: Android 14 cold start restored the selected ready dubbing pack" },
@@ -146,7 +150,7 @@ internal class ReadyDubbingAndroidSmoke(private val instrumentation: Instrumenta
             val cues = pack.cues
             val youtubeGate = YoutubeSubtitleGate()
             val crops = listOf(TextBox(.02, .20, .36, .48), TextBox(.15, .18, .83, .39))
-            var capturedAt = SystemClock.elapsedRealtime()
+            var capturedAt = com.couchsubs.mobile.core.monotonicClock()
             fun show(vararg rows: ReadyCue) {
                 val text = rows.mapIndexed { index, cue ->
                     TextLine("${cue.character}: ${cue.english}", TextBox(.13, .21 + index * .29, .87, .43 + index * .29), confidence = .99f)
@@ -156,6 +160,13 @@ internal class ReadyDubbingAndroidSmoke(private val instrumentation: Instrumenta
                 check(accepted.lines.size == rows.size) { "Known cues disappeared in the selected capture region" }
                 session.observe(accepted, capturedAt++, fresh = true, youtube = true)
             }
+
+            val expired = CountDownLatch(1)
+            check(dubber.enqueueReady(pack.assets.getValue(cues[0].render),
+                com.couchsubs.mobile.core.monotonicClock() - 5_000L, { true },
+                { error("Expired ready line must not load PCM") }, { error("Expired line is not corrupt") },
+                onPlayed = { error("Expired line must not play") }, onStale = { expired.countDown() }))
+            check(expired.await(2, TimeUnit.SECONDS)) { "Expired ready WAV was not diagnosed" }
 
             val blocked = CountDownLatch(1)
             val entered = CountDownLatch(1)

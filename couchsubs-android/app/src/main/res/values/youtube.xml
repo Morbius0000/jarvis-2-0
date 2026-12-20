@@ -44,4 +44,8 @@
     <string name="youtube_return_selected">Seçili oynatıcıya dön</string>
     <string name="youtube_return_previous">Önceki ekrana dön</string>
     <string name="youtube_ready_filtered">Alan filtresinden geçmeyen OCR kareleri: %1$d</string>
+    <string name="youtube_acceptance_show">Prologue teşhis raporu</string>
+    <string name="youtube_acceptance_copy">Raporu panoya kopyala</string>
+    <string name="youtube_acceptance_reset">Ölçümü sıfırla</string>
+    <string name="youtube_ready_failure_stale">Sırası geçen hazır ses atlandı.</string>
 </resources>

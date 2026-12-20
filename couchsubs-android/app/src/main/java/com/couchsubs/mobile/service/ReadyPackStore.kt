@@ -4,6 +4,8 @@ package com.couchsubs.mobile.service
 import android.content.Context
 import android.net.Uri
 import com.couchsubs.mobile.core.ReadyDubbingPack
+import com.couchsubs.mobile.core.ReadyCueIndex
+import com.couchsubs.mobile.core.SQLiteReadyCueIndex
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONObject
@@ -17,7 +19,7 @@ internal class ReadyPackStore(context: Context) {
     private val preferences = context.getSharedPreferences("ready-dubbing", Context.MODE_PRIVATE)
 
     data class Selection(val id: String?, val hybrid: Boolean = false, val pack: ReadyDubbingPack? = null,
-                         val invalid: Boolean = false)
+                         val invalid: Boolean = false, val index: ReadyCueIndex? = null)
     data class State(val selection: Selection, val installed: Map<String, String>)
 
     private val activeId = preferences.getString("active", null)
@@ -32,8 +34,8 @@ internal class ReadyPackStore(context: Context) {
         val current = status.value
         val id = current.selection.id ?: return
         if (current.selection.pack != null || current.selection.invalid) return
-        val pack = runCatching { ReadyDubbingPack.openInstalled(root, id) }.getOrNull()
-        status.value = current.copy(selection = current.selection.copy(pack = pack, invalid = pack == null))
+        val loaded = runCatching { load(id, current.selection.hybrid) }.getOrNull()
+        status.value = current.copy(selection = loaded ?: current.selection.copy(invalid = true))
     }
 
     @Synchronized fun import(uri: Uri) {
@@ -67,9 +69,18 @@ internal class ReadyPackStore(context: Context) {
         val current = status.value
         if (id == current.selection.id && current.selection.pack != null) return
         require(id == null || id in current.installed)
-        val pack = id?.let { ReadyDubbingPack.openInstalled(root, it) }
-        check(preferences.edit().putString("active", id).putBoolean("hybrid", false).commit())
-        status.value = current.copy(selection = Selection(id, pack = pack))
+        val next = id?.let { load(it, false) } ?: Selection(null)
+        if (!preferences.edit().putString("active", id).putBoolean("hybrid", false).commit()) {
+            next.index?.close()
+            error("Hazır paket seçimi kaydedilemedi.")
+        }
+        status.value = current.copy(selection = next)
+        current.selection.index?.close()
+    }
+
+    private fun load(id: String, hybrid: Boolean): Selection {
+        val pack = ReadyDubbingPack.openInstalled(root, id)
+        return Selection(id, hybrid, pack, index = SQLiteReadyCueIndex.create(pack.cues))
     }
 
     @Synchronized fun setHybrid(enabled: Boolean) {
@@ -82,7 +93,8 @@ internal class ReadyPackStore(context: Context) {
     @Synchronized fun mediaFailed(pack: ReadyDubbingPack) {
         val current = status.value
         if (current.selection.pack === pack) {
-            status.value = current.copy(selection = current.selection.copy(pack = null, invalid = true))
+            status.value = current.copy(selection = current.selection.copy(pack = null, invalid = true, index = null))
+            current.selection.index?.close()
         }
     }
 }

@@ -232,8 +232,10 @@ class ReadyDubbingPackTest {
         assertEquals(ReadyResolution.Miss,r.resolve(s.replace("place","plaxe"),1,1))
         assertEquals(listOf("2","3","4"),(r.resolve(s.replace("place","plaxe"),1,1,"s") as ReadyResolution.Hit).prefetch)
         assertTrue(r.commit(1,1));assertEquals(ReadyResolution.AlreadyPlayed,r.resolve(s,1,1,"s"))
-        assertTrue(r.resolve("OK",1,2,"s") is ReadyResolution.Hit);assertTrue(r.commit(1,2))
-        assertTrue(r.resolve("Again",1,3,"s") is ReadyResolution.Hit);assertTrue(r.commit(1,3))
+        assertEquals(ReadyResolution.Ambiguous,r.resolve("OK",1,2,"s"))
+        assertTrue(r.resolve("OK",1,2,"s",anchor="a") is ReadyResolution.Hit);assertTrue(r.commit(1,2))
+        assertEquals(ReadyResolution.Ambiguous,r.resolve("Again",1,3,"s",anchor="a"))
+        assertTrue(r.resolve("Again",1,3,"s",anchor="b") is ReadyResolution.Hit);assertTrue(r.commit(1,3))
         assertTrue(r.resolve(s,2,1,"s") is ReadyResolution.Hit)
         assertEquals(ReadyResolution.AlreadyPlayed,r.resolve(s,1,4,"s"))
     }
