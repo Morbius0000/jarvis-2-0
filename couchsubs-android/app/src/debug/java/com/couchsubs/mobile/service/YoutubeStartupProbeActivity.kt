@@ -3,11 +3,14 @@ package com.couchsubs.mobile.service
 
 import android.app.Activity
 import android.content.Intent
+import android.graphics.Canvas
+import android.graphics.Color
 import android.media.projection.MediaProjectionConfig
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Bundle
 import android.view.Gravity
+import android.view.View
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.TextView
@@ -25,10 +28,20 @@ class YoutubeStartupProbeActivity : Activity() {
         caption = TextView(this).apply {
             text = "The boat is ready."
             textSize = 24f
-            setTextColor(android.graphics.Color.WHITE)
+            setTextColor(Color.WHITE)
         }
         setContentView(FrameLayout(this).apply {
-            setBackgroundColor(android.graphics.Color.BLACK)
+            setBackgroundColor(Color.BLACK)
+            // MediaProjection may stop delivering duplicates of a static screen. Keep a
+            // tiny part of the test player moving outside the subtitle crop.
+            addView(object : View(context) {
+                private var bright = false
+                override fun onDraw(canvas: Canvas) {
+                    canvas.drawColor(if (bright) Color.WHITE else Color.BLACK)
+                    bright = !bright
+                    postInvalidateDelayed(90)
+                }
+            }, FrameLayout.LayoutParams(12, 12, Gravity.TOP or Gravity.START))
             addView(caption, FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
                 Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL,

@@ -129,6 +129,8 @@ class YoutubeStartupSmoke : Instrumentation() {
             val reads = LiveState.status.value.youtubeOcrRead
             runOnMainSync { activity.showPlayerText(dialogue) }
             await("OCR resumes after visual seek") { LiveState.status.value.youtubeOcrRead >= reads + 2 }
+            // The production gate waits for a stable frame after the controls disappear.
+            SystemClock.sleep(600)
         }
         runOnMainSync { TranslationService.appReturned() }
     }
