@@ -8,7 +8,6 @@ import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
-import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Row
@@ -16,7 +15,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -28,7 +26,6 @@ import com.couchsubs.mobile.R
 import com.couchsubs.mobile.Services
 import com.couchsubs.mobile.core.CropRegion
 import com.couchsubs.mobile.core.YoutubeVideoLink
-import com.couchsubs.mobile.remoteplay.YoutubePlaybackAccess
 import com.couchsubs.mobile.service.LiveStatus
 import com.couchsubs.mobile.service.TranslationService
 
@@ -41,7 +38,6 @@ internal fun YoutubeScreen(status: LiveStatus, onBack: () -> Unit, onVoiceSettin
     val crop = CropRegion(cropValues[0], cropValues[1], cropValues[2], cropValues[3])
     val canonical = YoutubeVideoLink.canonical(url)
     var error by rememberSaveable { mutableStateOf<Int?>(null) }
-    var access by rememberSaveable { mutableStateOf(YoutubePlaybackAccess.granted(context)) }
     val active = status.running && status.youtube
     val busy = status.running && !status.youtube
 
@@ -57,16 +53,12 @@ internal fun YoutubeScreen(status: LiveStatus, onBack: () -> Unit, onVoiceSettin
         if (result.resultCode != Activity.RESULT_OK || data == null) {
             error = R.string.youtube_permission_cancelled
         } else {
-            val started = runCatching { TranslationService.startYoutube(context, data, player, crop) }.getOrDefault(false)
+            val started = runCatching { TranslationService.startYoutube(context, data, crop) }.getOrDefault(false)
             if (!started) error = R.string.youtube_busy
             else if (!launchVideo()) TranslationService.stop(context)
         }
     }
-    val accessSettings = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-        access = YoutubePlaybackAccess.granted(context)
-    }
     val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
-    LaunchedEffect(status.running) { access = YoutubePlaybackAccess.granted(context) }
 
     ScreenScaffold(top = { TopBar(stringResource(R.string.youtube_title), onBack = onBack) }) {
         Heading(stringResource(R.string.youtube_title), stringResource(R.string.youtube_instructions))
@@ -92,12 +84,6 @@ internal fun YoutubeScreen(status: LiveStatus, onBack: () -> Unit, onVoiceSettin
                 else SecondaryButton("Chrome", Modifier.weight(1f)) { player = "com.android.chrome" }
             }
             SecondaryButton(stringResource(R.string.youtube_open_video), Modifier.fillMaxWidth(), enabled = canonical != null) { launchVideo() }
-            if (!access) {
-                Text(stringResource(R.string.youtube_playback_access_body))
-                SecondaryButton(stringResource(R.string.youtube_playback_access), Modifier.fillMaxWidth()) {
-                    accessSettings.launch(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
-                }
-            }
             if (context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
                 SecondaryButton(stringResource(R.string.youtube_notification), Modifier.fillMaxWidth()) {
                     notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)

@@ -7,21 +7,32 @@ import android.media.projection.MediaProjectionConfig
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Bundle
+import android.view.Gravity
 import android.view.WindowManager
+import android.widget.FrameLayout
 import android.widget.TextView
 import com.couchsubs.mobile.core.CropRegion
 
 /** Debug-only screen for verifying genuine platform consent and the production capture service. */
 class YoutubeStartupProbeActivity : Activity() {
+    private lateinit var caption: TextView
     @Volatile var result = "waiting"
         private set
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        setContentView(TextView(this).apply {
-            text = "JARVIS MediaProjection test"
+        caption = TextView(this).apply {
+            text = "The boat is ready."
             textSize = 24f
+            setTextColor(android.graphics.Color.WHITE)
+        }
+        setContentView(FrameLayout(this).apply {
+            setBackgroundColor(android.graphics.Color.BLACK)
+            addView(caption, FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL,
+            ).apply { bottomMargin = (64 * resources.displayMetrics.density).toInt() })
         })
     }
 
@@ -32,6 +43,8 @@ class YoutubeStartupProbeActivity : Activity() {
         super.onWindowFocusChanged(hasFocus)
         focused = hasFocus
     }
+
+    fun showPlayerText(text: String) { caption.text = text }
 
     fun capturedFrames(): Long = TranslationService.youtubeCapturedFrames()
 
@@ -67,7 +80,7 @@ class YoutubeStartupProbeActivity : Activity() {
             result = "denied"
         } else {
             result = runCatching {
-                if (TranslationService.startYoutube(this, data, "com.google.android.youtube", CropRegion()))
+                if (TranslationService.startYoutube(this, data, CropRegion()))
                     "requested" else "rejected"
             }.getOrElse { "failed:${it.javaClass.simpleName}" }
         }

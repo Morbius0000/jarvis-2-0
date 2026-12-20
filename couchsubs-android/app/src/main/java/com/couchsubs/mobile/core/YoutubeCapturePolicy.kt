@@ -3,7 +3,6 @@ package com.couchsubs.mobile.core
 
 import java.net.URI
 import java.util.Locale
-import kotlin.math.abs
 import kotlin.math.roundToInt
 
 internal object YoutubeVideoLink {
@@ -25,42 +24,6 @@ internal object YoutubeVideoLink {
             else -> null
         } ?: return null
         return if (videoId.matches(id)) "https://www.youtube.com/watch?v=$id" else null
-    }
-}
-
-/** Playback state adds pause and seek detection to an already authorized screen capture. */
-internal class YoutubePlaybackGate {
-    data class Playback(val identity: Any, val positionMs: Long, val updatedAtMs: Long, val speed: Float, val playing: Boolean)
-    data class Decision(val deliver: Boolean, val flush: Boolean)
-    private var previous: Playback? = null
-    private var readyAt: Long? = null
-    private var paused = false
-
-    fun reset() {
-        previous = null
-        readyAt = null
-        paused = false
-    }
-
-    fun update(current: Playback?, now: Long): Decision {
-        if (current?.playing == false) {
-            val flush = !paused && readyAt != null
-            reset()
-            paused = true
-            return Decision(deliver = false, flush = flush)
-        }
-        // Do not undo a confirmed pause just because the paused player hid its session.
-        if (current == null && paused) return Decision(deliver = false, flush = false)
-        paused = false
-        val old = previous
-        val jumped = old != null && current != null && (old.identity != current.identity ||
-            old.positionMs >= 0 && current.positionMs >= 0 && old.speed.isFinite() && old.speed > 0 &&
-            current.updatedAtMs > old.updatedAtMs &&
-            abs(current.positionMs - (old.positionMs + (current.updatedAtMs - old.updatedAtMs) * old.speed.toDouble())) > 1100)
-        if (current != null) previous = current
-        val deadline = if (jumped) now + 550 else readyAt ?: (now + 550)
-        readyAt = deadline
-        return Decision(now >= deadline, flush = jumped)
     }
 }
 
@@ -102,7 +65,11 @@ internal class YoutubeSubtitleGate {
         """^(?:ads?|advertisement|reklam|sponsored|sponsorlu|skip (?:ads?|trial)|reklamı atla|visit advertiser|siteyi ziyaret et|video will play after|video reklamdan sonra|playback speed|oynatma hızı|autoplay|otomatik oynat|closed captions|altyazılar|more videos|diğer videolar|like and subscribe|beğen ve abone ol|next video|sonraki video|quality|kalite|settings|ayarlar|full screen|tam ekran)(?![\p{L}\p{M}\p{Nl}\p{Nd}\p{Pc}\u200C\u200D])""",
         RegexOption.IGNORE_CASE,
     )
-    private val timestamp = Regex("""\b\d{1,2}:\d{2}(?::\d{2})?\b""")
+    private val timer = Regex("""^\s*\d{1,2}:\d{2}(?::\d{2})?(?:\s*/\s*\d{1,2}:\d{2}(?::\d{2})?)?\s*$""")
+    private val seek = Regex("""^(?:[+−-]\s*)?\d{1,3}\s+(?:seconds?|saniye)$""", RegexOption.IGNORE_CASE)
+    private val controls = setOf("pause", "play", "duraklat", "oynat", "seek forward", "seek backward", "ileri sar", "geri sar")
+    private var waitingForPlayer = false
+    private var clearSince: Long? = null
     private var lastVisible = ""
     private var beforeInterruption = ""
 
@@ -110,13 +77,27 @@ internal class YoutubeSubtitleGate {
         if (lastVisible.isNotEmpty()) beforeInterruption = lastVisible
     }
 
-    fun isPlayerChrome(reading: Reading, videoTitle: String? = null): Boolean {
-        val title = videoTitle?.let(TextMatch::normalize).orEmpty()
-        fun isTitle(text: String) = title.length >= 8 && TextMatch.normalize(text) == title
-        return isTitle(reading.text) || reading.lines.any { line ->
-            val text = line.text.trim()
-            blocked.containsMatchIn(text) || timestamp.containsMatchIn(text) || isTitle(text)
+    enum class PlayerFrame { CAPTIONS, HOLD, INTERRUPT }
+
+    fun playerFrame(reading: Reading, capturedAt: Long): PlayerFrame {
+        if (isPlayerChrome(reading)) {
+            val first = !waitingForPlayer
+            waitingForPlayer = true
+            clearSince = null
+            return if (first) PlayerFrame.INTERRUPT else PlayerFrame.HOLD
         }
+        if (!waitingForPlayer) return PlayerFrame.CAPTIONS
+        val since = clearSince ?: capturedAt.also { clearSince = it }
+        if (capturedAt - since < 350L) return PlayerFrame.HOLD
+        waitingForPlayer = false
+        clearSince = null
+        return PlayerFrame.CAPTIONS
+    }
+
+    fun isPlayerChrome(reading: Reading): Boolean = reading.lines.any { line ->
+        val text = line.text.trim()
+        blocked.containsMatchIn(text) || timer.matches(text) || seek.matches(text) ||
+            text.lowercase(Locale.ROOT) in controls
     }
 
     fun filter(reading: Reading, area: TextBox, maxLines: Int = 3): Reading {

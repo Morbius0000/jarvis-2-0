@@ -7,8 +7,6 @@
     <string name="youtube_link">YouTube video bağlantısı</string>
     <string name="youtube_open_video">Videoyu aç</string>
     <string name="youtube_player_unavailable">Seçilen oynatıcı açılamadı. YouTube veya Chrome’u seçin.</string>
-    <string name="youtube_playback_access_body">JARVIS duraklatma ve sarma sırasında dublajı bekletmek için seçilen oynatıcının Android medya durumunu okur. Bildirim içeriklerini okumaz veya kaydetmez.</string>
-    <string name="youtube_playback_access">Medya durumu erişimini aç</string>
     <string name="youtube_notification">Durdurma ve bekletme bildirimini aç</string>
     <string name="youtube_voice_setup">Profesyonel dublajı kullanmak için mevcut dublaj ayarlarını açın. Ücretli oturum kendi kredi onayını gerektirir.</string>
     <string name="youtube_start">Ekran paylaşımını başlat</string>
@@ -17,7 +15,7 @@
     <string name="youtube_sharing">YouTube altyazıları okunuyor</string>
     <string name="youtube_waiting">Ekran paylaşımından ilk kare bekleniyor.</string>
     <string name="youtube_paused">Dublaj bekletildi. Altyazı alanını düzenleyebilir veya oynatıcıya dönebilirsiniz.</string>
-    <string name="youtube_crop">Çerçeveyi videonun altyazıları üzerine sürükleyin. Oynatıcı denetimlerini ve reklamları dışarıda bırakın. Reklam veya gezinme sırasında bildirimden dublajı bekletebilirsiniz.</string>
+    <string name="youtube_crop">Çerçeveyi videonun altyazıları üzerine sürükleyin. Oynatıcı denetimlerini ve reklamları dışarıda bırakın. Videoyu sararken veya duraklatırken JARVIS’ten ya da oturum bildiriminden dublajı bekletebilirsiniz.</string>
     <string name="youtube_resume">Dublaja devam et</string>
     <string name="youtube_pause">Dublajı beklet</string>
     <string name="youtube_controls">YouTube oturumunu yönet</string>
@@ -25,8 +23,7 @@
     <string name="youtube_invalid_image">Ekran paylaşımı okunabilir bir görüntü göndermedi. Oynatıcıyı açıp paylaşımı yeniden başlatın.</string>
     <string name="youtube_hidden">Paylaşılan uygulama görünmüyor. Oynatıcıya dönün.</string>
     <string name="youtube_return_to_player">Oynatıcıya dönün. JARVIS açıkken son video önizlemesi korunur.</string>
-    <string name="youtube_player_paused">Oynatıcı duraklatıldı, hazırlanıyor veya reklam bildiriyor.</string>
-    <string name="youtube_fallback">Ekran okunuyor. Oynatma durumu bilinmiyor. Sarma veya reklam sırasında gerekirse dublajı bekletin.</string>
+    <string name="youtube_player_paused">Dublaj JARVIS üzerinden bekletildi.</string>
     <string name="youtube_projection_failed">Ekran paylaşımı izni veya ön plan hizmeti başlatılamadı. İzni yeniden verin.</string>
     <string name="youtube_display_failed">Paylaşılan ekran görüntü okuyucuya bağlanamadı. Paylaşımı yeniden başlatın.</string>
     <string name="youtube_resize_failed">Ekran boyutu değişince paylaşım yenilenemedi. Paylaşımı yeniden başlatın.</string>

@@ -97,17 +97,14 @@ class TranslationService : Service() {
         private const val ACTION_YOUTUBE = "com.couchsubs.mobile.YOUTUBE_CAPTURE"
         private const val ACTION_YOUTUBE_PAUSE = "com.couchsubs.mobile.YOUTUBE_PAUSE"
         private const val EXTRA_CONSENT = "projectionConsent"
-        private const val EXTRA_PLAYER = "projectionPlayer"
         private const val EXTRA_REGION = "projectionRegion"
-        private val YOUTUBE_PLAYERS = setOf("com.google.android.youtube", "com.android.chrome")
 
-        fun startYoutube(context: Context, consent: Intent, player: String, crop: CropRegion): Boolean {
-            if (Build.VERSION.SDK_INT < 34 || player !in YOUTUBE_PLAYERS ||
+        fun startYoutube(context: Context, consent: Intent, crop: CropRegion): Boolean {
+            if (Build.VERSION.SDK_INT < 34 ||
                 current?.begun == true || LiveState.status.value.running) return false
             context.startForegroundService(Intent(context, TranslationService::class.java).apply {
                 action = ACTION_YOUTUBE
                 putExtra(EXTRA_CONSENT, consent)
-                putExtra(EXTRA_PLAYER, player)
                 putExtra(EXTRA_REGION, doubleArrayOf(crop.top, crop.bottom, crop.left, crop.right))
             })
             return true
@@ -123,6 +120,8 @@ class TranslationService : Service() {
 
         internal fun youtubeCapturedFrames(): Long =
             (current?.session as? YoutubeFrameSource)?.framesReceived ?: 0
+
+        internal fun youtubeCaptureEpoch(): Int? = current?.takeIf { it.youtube }?.youtubeEpoch
 
         fun pauseYoutube(paused: Boolean) {
             current?.takeIf { it.youtube }?.setYoutubePaused(paused)
@@ -534,7 +533,6 @@ class TranslationService : Service() {
     @Volatile private var session: FrameSource? = null
     @Volatile private var youtube = false
     @Volatile private var youtubePaused = false
-    @Volatile private var youtubeTitle: String? = null
     private val youtubeDispatch = Any()
     @Volatile private var youtubeEpoch = 0
     private var lastYoutubeReadEpoch = -1
@@ -903,9 +901,8 @@ class TranslationService : Service() {
                 return START_NOT_STICKY
             }
             val consent = intent.getParcelableExtra(EXTRA_CONSENT, Intent::class.java)
-            val player = intent.getStringExtra(EXTRA_PLAYER)
             val crop = intent.getDoubleArrayExtra(EXTRA_REGION)
-            if (consent == null || player !in YOUTUBE_PLAYERS || crop?.size != 4) {
+            if (consent == null || crop?.size != 4) {
                 stopSelf()
                 return START_NOT_STICKY
             }
@@ -913,11 +910,10 @@ class TranslationService : Service() {
             region = CropRegion(crop[0], crop[1], crop[2], crop[3])
             FramePreview.clear()
             FrameSourceFactory { context, frame, _ ->
-                YoutubeFrameSource(context, android.app.Activity.RESULT_OK, consent, checkNotNull(player),
+                YoutubeFrameSource(context, android.app.Activity.RESULT_OK, consent,
                     onFrame = frame,
                     onPreview = { if (!destroyed) FramePreview.offer(it, System.currentTimeMillis(), retain = true) },
                     onInterrupted = ::flushYoutube,
-                    onTitle = { youtubeTitle = it },
                     onStatus = { status ->
                         if (!destroyed) LiveState.update {
                             val phase = getString(when (status) {
@@ -928,13 +924,12 @@ class TranslationService : Service() {
                                 YoutubeFrameSource.Status.JARVIS_VISIBLE -> R.string.youtube_return_to_player
                                 YoutubeFrameSource.Status.PAUSED -> R.string.youtube_player_paused
                                 YoutubeFrameSource.Status.READING -> R.string.youtube_sharing
-                                YoutubeFrameSource.Status.READING_WITHOUT_PLAYBACK -> R.string.youtube_fallback
                                 YoutubeFrameSource.Status.BLACK_IMAGE -> R.string.youtube_black_image
                             })
                             it.withStreaming(status.admitsOcr).copy(phase = phase, youtubeCaptureIssue = when (status) {
                                 YoutubeFrameSource.Status.NO_IMAGES, YoutubeFrameSource.Status.INVALID_IMAGE,
                                 YoutubeFrameSource.Status.BLACK_IMAGE -> phase
-                                YoutubeFrameSource.Status.READING, YoutubeFrameSource.Status.READING_WITHOUT_PLAYBACK -> null
+                                YoutubeFrameSource.Status.READING -> null
                                 else -> it.youtubeCaptureIssue
                             })
                         }
@@ -2284,10 +2279,13 @@ class TranslationService : Service() {
                 val active = syncReadySelection()
                 if (destroyed || frameGeneration != sourceGeneration || readyEpoch != readyPlayback.session.epoch ||
                     (youtube && (youtubePaused || youtubeUiVisible || captureEpoch != youtubeEpoch))) return
+                if (youtube) when (youtubeSubtitles.playerFrame(result, capturedAt)) {
+                    YoutubeSubtitleGate.PlayerFrame.INTERRUPT -> { flushYoutube(); return }
+                    YoutubeSubtitleGate.PlayerFrame.HOLD -> return
+                    YoutubeSubtitleGate.PlayerFrame.CAPTIONS -> Unit
+                }
                 if (active && settings.sourceLanguage == "en") {
-                    if (youtube && youtubeSubtitles.isPlayerChrome(result, youtubeTitle)) {
-                        flushYoutube()
-                    } else if (detector.menu || unconfirmed || phone != null || cards != null) {
+                    if (detector.menu || unconfirmed || phone != null || cards != null) {
                         resetReadyPlayback(keepVisible = true)
                     } else {
                         val reading = if (youtube) youtubeSubtitles.filter(result, area.box, maxLines = 4)
@@ -2325,8 +2323,7 @@ class TranslationService : Service() {
                 noticeCard = cards?.let { com.couchsubs.mobile.core.NoticeCard.sampler(it) })
             if (youtube) synchronized(youtubeDispatch) {
                 if (!destroyed && !youtubePaused && !youtubeUiVisible && captureEpoch == youtubeEpoch) {
-                    if (youtubeSubtitles.isPlayerChrome(result, youtubeTitle)) flushYoutube()
-                    else process(youtubeSubtitles.filter(dialogueReading, area.box))
+                    process(youtubeSubtitles.filter(dialogueReading, area.box))
                 }
             } else process(dialogueReading)
         } catch (error: java.util.concurrent.TimeoutException) {

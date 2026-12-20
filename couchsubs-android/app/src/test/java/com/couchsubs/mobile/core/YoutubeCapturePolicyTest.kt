@@ -33,40 +33,32 @@ class YoutubeCapturePolicyTest {
         }
     }
 
-    @Test fun stopsForPauseAndForwardOrBackwardPositionDiscontinuity() {
-        val gate = YoutubePlaybackGate()
-        fun playback(position: Long, at: Long, playing: Boolean = true, video: String = "video") =
-            YoutubePlaybackGate.Playback(video, position, at, 1f, playing)
-        assertFalse(gate.update(playback(10_000, 0), 0).deliver)
-        assertTrue(gate.update(playback(10_650, 650), 650).deliver)
-        assertEquals(YoutubePlaybackGate.Decision(false, true), gate.update(playback(10_650, 700, false), 700))
-        assertFalse(gate.update(playback(10_650, 900), 900).deliver)
-        assertTrue(gate.update(playback(11_300, 1550), 1550).deliver)
-        assertEquals(YoutubePlaybackGate.Decision(false, true), gate.update(playback(25_000, 1700), 1700))
-        assertTrue(gate.update(playback(25_600, 2300), 2300).deliver)
-        assertEquals(YoutubePlaybackGate.Decision(false, true), gate.update(playback(4_000, 2450), 2450))
-        assertTrue(gate.update(playback(4_600, 3050), 3050).deliver)
-        assertEquals(YoutubePlaybackGate.Decision(true, false), gate.update(null, 3200))
-        // The projection callback owns revocation. Reset before any subsequent sharing session.
-        gate.reset()
-        assertEquals(YoutubePlaybackGate.Decision(false, false), gate.update(null, 3300))
-        assertTrue(gate.update(null, 3900).deliver)
-    }
+    @Test fun visualSeekControlsFlushOnceAndWaitForAStableReturn() {
+        val gate = YoutubeSubtitleGate()
+        val line = caption("We need to go now.")
+        val admitted = YoutubeSubtitleGate.PlayerFrame.CAPTIONS
+        val interrupted = YoutubeSubtitleGate.PlayerFrame.INTERRUPT
+        val held = YoutubeSubtitleGate.PlayerFrame.HOLD
+        assertEquals(admitted, gate.playerFrame(line, 0))
+        assertEquals(line.text, gate.filter(line, area).text)
 
-    @Test fun missingSessionAndLivePlaybackWithoutPositionBothReachCapture() {
-        val withoutSession = YoutubePlaybackGate()
-        assertFalse(withoutSession.update(null, 0).deliver)
-        assertTrue(withoutSession.update(null, 550).deliver)
+        assertEquals(interrupted, gate.playerFrame(caption("01:20 / 05:00"), 250))
+        gate.interrupt()
+        assertEquals(held, gate.playerFrame(caption("+10 seconds"), 400))
+        assertEquals(held, gate.playerFrame(line, 550))
+        assertEquals(held, gate.playerFrame(caption("01:30 / 05:00"), 700))
+        assertEquals(held, gate.playerFrame(line, 800))
+        assertEquals(admitted, gate.playerFrame(line, 1150))
+        assertEquals("", gate.filter(line, area).text)
+        val next = caption("The boat is ready.")
+        assertEquals(next.text, gate.filter(next, area).text)
 
-        val live = YoutubePlaybackGate()
-        fun state(time: Long, playing: Boolean) = YoutubePlaybackGate.Playback("live", -1, time, 1f, playing)
-        assertFalse(live.update(state(0, true), 0).deliver)
-        assertTrue(live.update(state(550, true), 550).deliver)
-        assertEquals(YoutubePlaybackGate.Decision(false, true), live.update(state(700, false), 700))
-        assertFalse(live.update(null, 1300).deliver)
-        live.reset() // Returning from JARVIS releases the visibility hold.
-        assertFalse(live.update(null, 1400).deliver)
-        assertTrue(live.update(state(1950, true), 1950).deliver)
+        assertEquals(interrupted, gate.playerFrame(caption("00:15 / 05:00"), 1400))
+        gate.interrupt()
+        assertEquals(held, gate.playerFrame(caption("−10 saniye"), 1450))
+        assertEquals(held, gate.playerFrame(line, 1600))
+        assertEquals(admitted, gate.playerFrame(line, 1950))
+        assertEquals(line.text, gate.filter(line, area).text)
     }
 
     @Test fun paddedRgbaRowsAndRotationSurviveConversionBeforeOcr() {
@@ -98,9 +90,8 @@ class YoutubeCapturePolicyTest {
         }
     }
 
-    @Test fun captureFallbackFeedsEnglishAndTurkishToTheSameSpeechPipeline() {
+    @Test fun projectionOcrFeedsEnglishAndTurkishToTheSameSpeechPipeline() {
         for (native in listOf(false, true)) {
-            val playback = YoutubePlaybackGate()
             val subtitles = YoutubeSubtitleGate()
             val executor = Executors.newSingleThreadExecutor()
             var calls = 0
@@ -123,11 +114,9 @@ class YoutubeCapturePolicyTest {
                 val y = ByteArray(64 * 32)
                 assertTrue(YoutubeLuma.copy(rgba, 64, 32, 64 * 4, 4, y))
                 for (now in 0L..900L step 150) {
-                    val state = if (native) YoutubePlaybackGate.Playback("live", -1, now, 1f, true) else null
-                    if (playback.update(state, now).deliver) {
-                        // Supply deterministic OCR output after the capture and conversion boundary.
-                        pipeline.process(subtitles.filter(caption(source), area), area)
-                    }
+                    val reading = caption(source)
+                    if (subtitles.playerFrame(reading, now) == YoutubeSubtitleGate.PlayerFrame.CAPTIONS)
+                        pipeline.process(subtitles.filter(reading, area), area)
                     executor.submit {}.get(5, TimeUnit.SECONDS)
                 }
                 assertEquals(if (native) 0 else 1, calls)
@@ -138,22 +127,13 @@ class YoutubeCapturePolicyTest {
         }
     }
 
-    @Test fun ignoresStaleUnchangedPlaybackAnchorsAndWaitsForNewPlayerIdentity() {
-        val gate = YoutubePlaybackGate()
-        val playback = YoutubePlaybackGate.Playback("first", 1000, 40, 1f, true)
-        gate.update(playback, 40)
-        assertTrue(gate.update(playback, 1000).deliver)
-        assertFalse(gate.update(playback, 1100).flush)
-        assertEquals(YoutubePlaybackGate.Decision(false, true), gate.update(playback.copy(identity = "new"), 1300))
-    }
-
-    @Test fun rejectsVisiblePlayerControlsAndVideoTitleBeforeSubtitleAdmission() {
+    @Test fun rejectsVisiblePlayerControlsButKeepsDialogueWithATime() {
         val gate = YoutubeSubtitleGate()
-        for (text in listOf("Skip ad", "Reklamı atla", "Sponsored", "01:25 / 05:31", "Oynatma hızı", "Kalite")) {
+        for (text in listOf("Skip ad", "Reklamı atla", "Sponsored", "01:25 / 05:31", "Oynatma hızı",
+                "Kalite", "Duraklat", "Seek backward")) {
             assertTrue(text, gate.isPlayerChrome(caption(text)))
         }
-        assertTrue(gate.isPlayerChrome(caption("My travel video"), "My travel video"))
-        assertFalse(gate.isPlayerChrome(caption("We need to go."), "My travel video"))
+        assertFalse(gate.isPlayerChrome(caption("We need to go at 09:30.")))
         assertTrue(gate.filter(Reading(listOf(TextLine("Corner label", TextBox(.0, .45, .09, .65)))), area).lines.isEmpty())
     }
 
