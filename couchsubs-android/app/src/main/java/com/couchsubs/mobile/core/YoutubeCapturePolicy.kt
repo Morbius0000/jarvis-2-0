@@ -119,14 +119,14 @@ internal class YoutubeSubtitleGate {
         }
     }
 
-    fun filter(reading: Reading, area: TextBox): Reading {
+    fun filter(reading: Reading, area: TextBox, maxLines: Int = 3): Reading {
         val lines = reading.lines.filter { line ->
             val box = line.box?.placedIn(area) ?: return@filter false
             val center = (box.left + box.right) / 2
             line.text.any(Char::isLetter) && center in 0.22..0.78 &&
                 box.top >= .45 && box.bottom <= .98 && box.bottom - box.top in 0.014..0.12
         }
-        if (lines.size !in 1..3) return Reading(emptyList())
+        if (lines.size !in 1..maxLines) return Reading(emptyList())
         val key = TextMatch.normalize(lines.joinToString(" ") { it.text })
         lastVisible = key
         if (beforeInterruption.isNotEmpty() && TextMatch.isSameSubtitle(key, beforeInterruption))

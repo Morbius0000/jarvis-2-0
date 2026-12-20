@@ -1526,7 +1526,7 @@ class TranslationService : Service() {
                 // aranır (#1282; yalnız bulmak için, okunmaz, çevrilmez): telefonun mesaj listesi altyazı olarak çevrilip gidip
                 // geliyordu; bulunan telefonun satırları altyazı sayılmaz, telefon art arda bulunursa oturumda bir kez ipucu.
                 // Açık telefon tek ıskada bırakılmaz ve son yerinde gevşek doğrulanır (SubtitlePipeline.heldPhone).
-                if (!playsGta6) {
+                if (packMode || !playsGta6) {
                     subtitlePhone = null
                     subtitlePhoneMisses = 0
                     subtitlePhoneGlow.reset()
@@ -1574,13 +1574,13 @@ class TranslationService : Service() {
                     }
                 }
                 // Telefon doğrulanmadıysa doğrulanmayı bekleyen adayın ekranındaki satırlar kısa süre bekletilir.
-                val unconfirmed = subtitlePhone == null && playsGta6 && com.couchsubs.mobile.core.SubtitlePipeline.holdsCandidate(
+                val unconfirmed = !packMode && subtitlePhone == null && playsGta6 && com.couchsubs.mobile.core.SubtitlePipeline.holdsCandidate(
                     subtitlePhoneCandidate, subtitlePhoneCandidateSince, now)
                 val phone = subtitlePhone ?: if (unconfirmed) subtitlePhoneCandidate else null
                 // GTA 6'nın sağ alttaki bildirim kartı (gelen arama, mesaj) altyazı alanından bağımsız kendi yerinde çevrilir
                 // (NoticeCard, #1443): oyun GTA 6 iken ve ekran yazısı ya da telefon çevirisi açıkken. Kart araması kare
                 // arabelleği yeniden kullanıldığı için Y düzleminin küçük kopyasında yapılır (Mac/iPhone ve Windows aynı).
-                val cards = if (!youtube && com.couchsubs.mobile.core.NoticeCard.enabled(true, playedGame, settings.autoScreenText, settings.readsGamePhone)) {
+                val cards = if (!packMode && !youtube && com.couchsubs.mobile.core.NoticeCard.enabled(true, playedGame, settings.autoScreenText, settings.readsGamePhone)) {
                     val buffer = frame.buffer
                     val limit = buffer.capacity()
                     com.couchsubs.mobile.core.NoticeCard.grid(frame.width, frame.height) { x, y ->
@@ -2257,7 +2257,7 @@ class TranslationService : Service() {
             }
             val freshOcrMs = if (reused) null else (com.couchsubs.mobile.core.monotonicClock() - ocrStarted).toInt()
             val ocrMs = freshOcrMs ?: lastOcrMs
-            if (settings.dubbingEnabled && settings.professionalDubbing) {
+            if (packMode || settings.dubbingEnabled && settings.professionalDubbing) {
                 val timing = Services.dubber.latency
                 timing.add("ROI yakalama", pixels.captureNanos)
                 if (freshOcrMs != null) {
@@ -2290,7 +2290,7 @@ class TranslationService : Service() {
                     } else if (detector.menu || unconfirmed || phone != null || cards != null) {
                         resetReadyPlayback(keepVisible = true)
                     } else {
-                        val reading = if (youtube) youtubeSubtitles.filter(result, area.box)
+                        val reading = if (youtube) youtubeSubtitles.filter(result, area.box, maxLines = 4)
                         else result.subtitleBlock(area.box, rapidDialogue = readyPlayback.session::matches)
                         readyPlayback.session.observe(reading, capturedAt, fresh = !reused)
                     }

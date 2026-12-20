@@ -99,9 +99,14 @@ internal class ReadyDubbingSession(
             val shared = (minOf(keys.size, previousKeys.size) downTo 1).firstOrNull {
                 matches(visible.takeLast(it), turns.take(it))
             } ?: 0
-            val number = ++appearance
-            (visible.takeLast(shared) + turns.drop(shared).mapIndexed { index, turn ->
-                Appearance(number, index, turn.key, turn.speaker)
+            val kept = visible.takeLast(shared)
+            val last = kept.lastOrNull()
+            val extend = last != null && shared == visible.size && kept.first().number == last.number &&
+                last.slot + turns.size - shared < 32
+            val number = if (extend) checkNotNull(last).number else ++appearance
+            val firstSlot = if (extend) checkNotNull(last).slot + 1 else 0
+            (kept + turns.drop(shared).mapIndexed { index, turn ->
+                Appearance(number, firstSlot + index, turn.key, turn.speaker)
             }).also { visible = it }
         }
         for ((index, turn) in turns.withIndex()) {

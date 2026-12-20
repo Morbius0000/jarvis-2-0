@@ -10,6 +10,7 @@ import android.os.Bundle
 import android.os.SystemClock
 import android.provider.MediaStore
 import android.view.accessibility.AccessibilityNodeInfo
+import com.couchsubs.mobile.Services
 import com.couchsubs.mobile.core.ProfessionalVoiceProvider
 import com.couchsubs.mobile.core.Reading
 import com.couchsubs.mobile.core.ReadyCue
@@ -22,6 +23,8 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.MessageDigest
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
@@ -40,6 +43,23 @@ internal class ReadyDubbingAndroidSmoke(private val instrumentation: Instrumenta
             Bundle().apply { putString("stream", "\n$message\n") })
     }
 
+    fun reopen() {
+        val outcome = runCatching {
+            await("application startup restores selected package") {
+                Services.readyPacks.state.value.selection.pack?.title == "Android 14 synthetic voices"
+            }
+            val selection = Services.readyPacks.state.value.selection
+            check(!selection.hybrid && !selection.invalid)
+            val pack = checkNotNull(selection.pack)
+            check(pack.pcm(pack.cues.first().render).isNotEmpty())
+            Services.readyPacks.select(null)
+        }
+        val message = outcome.fold({ "PASS: Android 14 cold start restored the selected ready dubbing pack" },
+            { it.stackTraceToString() })
+        instrumentation.finish(if (outcome.isSuccess) Activity.RESULT_OK else Activity.RESULT_CANCELED,
+            Bundle().apply { putString("stream", "\n$message\n") })
+    }
+
     private fun exercise() {
         check(Build.VERSION.SDK_INT == 34)
         val screen = instrumentation.startActivitySync(Intent(context, YoutubeStartupProbeActivity::class.java)
@@ -52,6 +72,7 @@ internal class ReadyDubbingAndroidSmoke(private val instrumentation: Instrumenta
         }))
         val initial = ReadyPackStore(context)
         var playback: ReadyPlayback? = null
+        var completed = false
         try {
             checkNotNull(content.openOutputStream(download)).use { output ->
                 ZipOutputStream(output).use(::writeFixture)
@@ -118,6 +139,26 @@ internal class ReadyDubbingAndroidSmoke(private val instrumentation: Instrumenta
                 session.observe(Reading(text), capturedAt++, fresh = true)
             }
 
+            val blocked = CountDownLatch(1)
+            val entered = CountDownLatch(1)
+            try {
+                val asset = pack.assets.getValue(cues[0].render)
+                check(dubber.enqueueReady(asset, capturedAt, { true }, {
+                    entered.countDown()
+                    check(blocked.await(5, TimeUnit.SECONDS))
+                    pack.pcm(cues[0].render)
+                }, {}))
+                check(entered.await(3, TimeUnit.SECONDS))
+                repeat(32) {
+                    check(dubber.enqueueReady(asset, capturedAt, { true }, { pack.pcm(cues[0].render) }, {}))
+                }
+                show(cues[0])
+                check(order.isEmpty() && translationCalls.get() == 0 && providerCalls.get() == 0)
+            } finally {
+                session.interrupt()
+                blocked.countDown()
+            }
+
             for (pair in cues.take(20).chunked(2)) {
                 show(*pair.toTypedArray())
                 show(*pair.toTypedArray())
@@ -151,14 +192,20 @@ internal class ReadyDubbingAndroidSmoke(private val instrumentation: Instrumenta
             session.interrupt()
             val missing = cues[28]
             val target = File(context.noBackupFilesDir, "ready-dubbing/$id/${pack.assets.getValue(missing.render).sha}.wav")
+            val wav = target.readBytes()
             check(target.delete())
-            show(missing)
-            await("missing WAV fails closed") { reopened.state.value.selection.invalid }
-            check(ReadyPackStore(context).also { it.restore() }.state.value.selection.invalid)
-            check(heard.size == 32 && providerCalls.get() == 0 && translationCalls.get() == 0)
+            try {
+                show(missing)
+                await("missing WAV fails closed") { reopened.state.value.selection.invalid }
+                check(ReadyPackStore(context).also { it.restore() }.state.value.selection.invalid)
+                check(heard.size == 32 && providerCalls.get() == 0 && translationCalls.get() == 0)
+            } finally {
+                target.writeBytes(wav)
+            }
+            completed = true
         } finally {
             playback?.close()
-            initial.select(null)
+            if (!completed) initial.select(null)
             content.delete(download, null, null)
             shell("svc wifi enable")
             shell("svc data enable")

@@ -129,6 +129,11 @@ jobs:
             io.jarvis.dubbing.v2.test/com.couchsubs.mobile.service.YoutubeStartupSmoke | tee "$RUNNER_TEMP/jarvis-ready-instrumentation.log"
           grep -Fq 'PASS: Android 14 ready dubbing SAF, offline PCM, ordering and zero paid calls' \
             "$RUNNER_TEMP/jarvis-ready-instrumentation.log"
+          adb shell am force-stop io.jarvis.dubbing.v2
+          timeout 90 adb shell am instrument -w -e scenario ready-reopen \
+            io.jarvis.dubbing.v2.test/com.couchsubs.mobile.service.YoutubeStartupSmoke | tee "$RUNNER_TEMP/jarvis-ready-reopen.log"
+          grep -Fq 'PASS: Android 14 cold start restored the selected ready dubbing pack' \
+            "$RUNNER_TEMP/jarvis-ready-reopen.log"
       - name: Collect emulator startup diagnostics
         if: always()
         run: |
@@ -152,31 +157,22 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Find the successful Alpha 15 signing job for the pinned base commit
-        id: alpha15
+      - name: Verify Alpha 15 artifact provenance
         env:
           GH_TOKEN: ${{ github.token }}
-          ALPHA15_COMMIT: ec157e5b5870fc58071cf162abcd636080f98f00
         run: |
-          set -euo pipefail
-          runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/android-app.yml/runs?branch=feat%2Fandroid-jarvis-alpha15&head_sha=$ALPHA15_COMMIT&status=success&per_page=100")
-          for run in $(jq -r --arg sha "$ALPHA15_COMMIT" '.workflow_runs[] | select(.head_sha == $sha and .conclusion == "success") | .id' <<< "$runs"); do
-            artifact=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts?name=jarvis-android-arm64" |
-              jq -r '[.artifacts[] | select(.name == "jarvis-android-arm64" and .expired == false and ((.digest // "") | test("^sha256:[a-f0-9]{64}$")))] | first | .id // empty')
-            if [[ -n "$artifact" ]]; then
-              echo "run=$run" >> "$GITHUB_OUTPUT"
-              echo "artifact=$artifact" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-          done
-          echo "::error::No unexpired signed Alpha 15 artifact exists for the pinned base commit."
-          exit 1
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/50444568798/artifacts" | jq -e '
+            any(.artifacts[]; .id == 17291554097 and .name == "jarvis-android-arm64"
+              and .expired == false
+              and .digest == "sha256:570efdacfbc19cb468fad115c167fa1ee6be0b827b9878d873198295d287a98e"
+              and .workflow_run.id == 50444568798
+              and .workflow_run.head_sha == "ec157e5b5870fc58071cf162abcd636080f98f00")' > /dev/null
       - name: Download the verified Alpha 15 artifact
         uses: actions/download-artifact@v5
         with:
           github-token: ${{ github.token }}
-          run-id: ${{ steps.alpha15.outputs.run }}
-          artifact-ids: ${{ steps.alpha15.outputs.artifact }}
+          run-id: 50444568798
+          artifact-ids: 17291554097
           path: alpha15-reference
       - name: Check out the pinned signing baseline
         uses: actions/checkout@v4
