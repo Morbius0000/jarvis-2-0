@@ -54,10 +54,10 @@ internal class YoutubeRegionAndroidSmoke(private val instrumentation: Instrument
             checkYellowOutline(probe, awaitAspect(view, 16.0 / 9), edited)
 
             // Returning to the editor must drop tentative frames and keep the confirmed landscape.
-            FramePreview.youtubeOffer(frame(128, 72), 2250) { true }
+            FramePreview.youtubeOffer(frame(128, 72), 2200) { true }
             TranslationService.appReturned()
             repeat(8) { FramePreview.youtubeOffer(frame(72, 128), 2500 + it * 250L) { true } }
-            check(FramePreview.youtubeFrame.value === frozenLandscape)
+            check(FramePreview.youtubeFrame.value === frozenLandscape) { "Portrait replaced the confirmed landscape after returning" }
             TranslationService.refreshYoutubePreview()
             check(FramePreview.youtubeFrame.value === frozenLandscape) { "Refresh cleared the retained editor image" }
             repeat(4) { FramePreview.youtubeOffer(frame(72, 128), 5000 + it * 250L) { true } }
@@ -65,7 +65,7 @@ internal class YoutubeRegionAndroidSmoke(private val instrumentation: Instrument
             check(FramePreview.youtubeFrame.value === frozenLandscape) { "An invisible frame refreshed the preview" }
             FramePreview.youtubeOffer(frame(72, 128), 6000) { true }
             checkYellowOutline(probe, awaitAspect(view, 9.0 / 16), edited)
-            check(probe.editedCrop == edited && FramePreview.frame.value === psPreview)
+            check(probe.editedCrop == edited && FramePreview.frame.value === psPreview) { "Changing the YouTube preview changed the crop or PS5 preview" }
             verifySavedProfiles(probe, edited)
             val video = "https://www.youtube.com/watch?v=AbCdef01_xY"
             for (player in listOf("com.google.android.youtube", "com.android.chrome")) {

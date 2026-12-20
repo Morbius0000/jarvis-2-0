@@ -129,7 +129,7 @@ jobs:
             io.jarvis.dubbing.v2.test/com.couchsubs.mobile.service.YoutubeStartupSmoke | tee "$RUNNER_TEMP/jarvis-youtube-region.log"
           if ! grep -Fq 'PASS: Android 14 yellow selection, landscape and portrait previews, and YouTube and Chrome player intents' \
             "$RUNNER_TEMP/jarvis-youtube-region.log"; then
-            details=$(grep -E 'FAIL:|Caused by:|INSTRUMENTATION_FAILED|shortMsg=' "$RUNNER_TEMP/jarvis-youtube-region.log" | tail -n 4 | paste -sd ' ' | cut -c1-1500)
+            details=$(grep -E 'FAIL:|Caused by:|^[[:space:]]*at com\.couchsubs|INSTRUMENTATION_FAILED|shortMsg=' "$RUNNER_TEMP/jarvis-youtube-region.log" | head -n 5 | paste -sd ' ' | cut -c1-1500)
             echo "::error::YouTube selection or player test failed. $details"
             exit 1
           fi
