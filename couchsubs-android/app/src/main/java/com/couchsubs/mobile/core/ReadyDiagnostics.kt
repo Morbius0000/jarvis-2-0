@@ -9,10 +9,10 @@ internal object ReadyDiagnostics {
     private val cueEvents = ArrayDeque<String>()
     private var firstAt: Long? = null
     private var inventory: Pair<Int, Int>? = null
-    private val safeId = Regex("[A-Za-z0-9_.:-]{1,160}")
-    private val stages = setOf("ocr", "match", "audio_prepare", "queue_wait", "play_start", "observed_pcm_timestamp")
+    private val safeId = Regex("[A-Za-z0-9_.:-]{1,240}")
+    private val stages = setOf("ocr", "match", "audio_prepare", "queue_wait", "play_start", "observed_pcm_timestamp", "pcm_read_verify", "track_open_cold", "track_open_warm")
     private val outcomes = setOf("ocr_attempt", "ocr_nonempty", "region_filtered", "hit", "miss_unknown",
-        "ambiguous", "no_scene", "speaker_conflict", "index_overflow", "ready_text", "queued", "completed", "failure_media", "failure_queue", "failure_playback", "failure_stale")
+        "ambiguous", "no_scene", "speaker_conflict", "index_overflow", "ready_text", "queued", "completed", "failure_media", "failure_queue", "failure_playback", "failure_stale", "prep_ahead", "prep_at_head", "track_warm", "track_cold")
 
     @Synchronized fun reset() {
         samples.clear()

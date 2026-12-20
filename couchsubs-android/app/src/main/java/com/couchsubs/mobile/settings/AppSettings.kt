@@ -475,6 +475,10 @@ class AppSettings(context: Context) : AreaStore {
         get() = prefs.getBoolean("dubbing.professional.smartSubtitleOcr", true)
         set(value) = prefs.edit().putBoolean("dubbing.professional.smartSubtitleOcr", value).apply()
 
+    var experimentalReadyWarmAudio: Boolean
+        get() = prefs.getBoolean("dubbing.ready.warmAudio", false)
+        set(value) = prefs.edit().putBoolean("dubbing.ready.warmAudio", value).apply()
+
     var experimentalMultiContext: Boolean
         get() = prefs.getBoolean("dubbing.professional.multiContext", false)
         set(value) = prefs.edit().putBoolean("dubbing.professional.multiContext", value).apply()

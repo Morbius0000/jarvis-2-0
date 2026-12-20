@@ -23,7 +23,7 @@ class ReadyDubbingPackTest {
         val dir=Files.createTempDirectory("ready-pack-test").toFile()
         try { block(dir) } finally { dir.deleteRecursively() }
     }
-    private fun synthetic(dir:File):File {
+    private fun synthetic(dir:File, variant: Int = 0, conflictingVoice: Boolean = false):File {
         val assets=JSONObject()
         val rows=JSONArray()
         val waves=linkedMapOf<String,ByteArray>()
@@ -32,20 +32,20 @@ class ReadyDubbingPackTest {
                 .put("RIFF".toByteArray()).putInt(52).put("WAVEfmt ".toByteArray())
                 .putInt(16).putShort(1).putShort(1).putInt(44100).putInt(88200)
                 .putShort(2).putShort(16).put("data".toByteArray()).putInt(16)
-            repeat(8){ raw.putShort((i*10+it).toShort()) }
+            repeat(8){ raw.putShort((variant*100+i*10+it).toShort()) }
             val bytes=raw.array();val name="playback-wav/w$i.wav"
             val sha=MessageDigest.getInstance("SHA-256").digest(bytes).joinToString(""){"%02x".format(it.toInt() and 255)}
             waves[name]=bytes
             val w=JSONObject().put("path",name).put("sha256",sha).put("length_bytes",bytes.size)
                 .put("sample_rate_hz",44100).put("sample_count",8)
-            assets.put("a$i",JSONObject().put("voice_id","v$i").put("spoken_turkish","TR$i").put("playback_wav",w))
+            assets.put("a$i",JSONObject().put("voice_id",if (conflictingVoice && i==1) "other" else "v$i").put("spoken_turkish","TR$i").put("playback_wav",w))
         }
         for (i in 0..4){
-            val r=if(i==4)0 else i;val text=if(r==0)"I understand now" else "This is synthetic cue $r"
+            val r=if(i==4)0 else i;val text=if(r==0)"I understand now" else "This is synthetic cue $r variant $variant"
             val asset=assets.getJSONObject("a$r")
             rows.put(JSONObject().put("line_id","cue$i").put("english_original",text)
                 .put("ocr_key",ReadyDubbingResolver.normalize(text)).put("turkish","TR$r")
-                .put("scene","S").put("source_order",i).put("character",if(i==1)"Mine" else "Dilara").put("voice_id","v$r")
+                .put("scene","S").put("source_order",i).put("character",if(i==1)"Mine" else "Dilara").put("voice_id",asset.getString("voice_id"))
                 .put("render_ref","a$r").put("wav",asset.getJSONObject("playback_wav"))
                 .put("predecessor_id",if(i==0) JSONObject.NULL else "cue${i-1}")
                 .put("prefetch_candidates",JSONArray((i+1..minOf(4,i+3)).map{"cue$it"})))
@@ -59,6 +59,34 @@ class ReadyDubbingPackTest {
             }
         }
     }
+    @Test fun virtualGroupKeepsLocalAssetsNamespacesAndConservativeSelection() = temporary { dir ->
+        val root = File(dir,"packs")
+        val a = ReadyDubbingPack.install(synthetic(dir), root)
+        val b = ReadyDubbingPack.install(synthetic(dir, variant = 1), root)
+        val ids = listOf(a.id, b.id)
+        val group = ReadyDubbingPack.openGroup(root, ids)
+        assertEquals(group.id, ReadyDubbingPack.openGroup(root, ids.reversed()).id)
+        assertEquals(10, group.cues.size)
+        assertEquals(10, group.cues.map { it.id }.distinct().size)
+        assertEquals(2, group.cues.map { it.scene }.distinct().size)
+        val r = ReadyDubbingResolver(group.cues)
+        assertEquals(ReadyResolution.Ambiguous,r.resolve("I understand now",1,1))
+        for (p in listOf(a,b)) {
+            val source = p.cues[1]
+            val hit = r.resolve(source.english,1,2,speaker = source.character) as ReadyResolution.Hit
+            assertEquals("${p.id}:${source.id}",hit.cue.id)
+            assertArrayEquals(p.pcm(source.render),group.pcm(hit.cue.render))
+            assertTrue(hit.prefetch.all { it.startsWith("${p.id}:") })
+            assertEquals(ReadyResolution.Ambiguous,r.resolve("I understand now",1,3,speaker = "Dilara"))
+        }
+        assertFalse(group.pcm("${a.id}:a1").contentEquals(group.pcm("${b.id}:a1")))
+        assertThrows(IllegalArgumentException::class.java) { ReadyDubbingPack.openGroup(root,listOf(a.id,a.id)) }
+        assertThrows(IllegalArgumentException::class.java) { ReadyDubbingPack.openGroup(root,listOf(a.id,"../outside")) }
+        val c = ReadyDubbingPack.install(synthetic(dir, variant = 2, conflictingVoice = true), root)
+        assertThrows(IllegalArgumentException::class.java) { ReadyDubbingPack.openGroup(root,listOf(a.id,c.id)) }
+        assertEquals(a.id, ReadyDubbingPack.openGroup(root,listOf(a.id)).id)
+    }
+
     @Test fun reopenRequiresNoOriginalZipAndRejectsDiskChanges() = temporary { dir ->
         val zip=synthetic(dir);val root=File(dir,"packs")
         val pack=ReadyDubbingPack.install(zip,root)

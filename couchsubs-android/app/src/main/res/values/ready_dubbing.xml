@@ -14,4 +14,6 @@
     <string name="ready_hybrid">Hibrit dublaj</string>
     <string name="ready_hybrid_note">Hibrit modda doğrulanan paket dışı replikler canlı çevrilebilir ve ücretli seslendirme kullanabilir.</string>
     <string name="ready_disable">Hazır dublajı kapat</string>
+    <string name="ready_group_add">Etkin gruba ekle</string>
+    <string name="ready_group_remove">Etkin gruptan çıkar</string>
 </resources>

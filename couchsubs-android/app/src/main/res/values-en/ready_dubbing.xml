@@ -14,4 +14,6 @@
     <string name="ready_hybrid">Hybrid dubbing</string>
     <string name="ready_hybrid_note">Hybrid mode can translate verified lines outside the pack and may use paid dubbing.</string>
     <string name="ready_disable">Turn off ready dubbing</string>
+    <string name="ready_group_add">Add to active group</string>
+    <string name="ready_group_remove">Remove from active group</string>
 </resources>

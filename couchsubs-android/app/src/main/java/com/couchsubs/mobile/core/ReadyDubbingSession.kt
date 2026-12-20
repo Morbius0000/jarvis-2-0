@@ -39,6 +39,7 @@ internal class ReadyDubbingSession(
     private var blanks = 0
     private var disappeared = false
     private var lastSeen = Long.MIN_VALUE
+    private var lastFreshAt: Long? = null
     private val fragments = YoutubeFragments()
     private var fragmentKeys = emptyMap<String,Int>()
     private var prefixes = java.util.TreeSet<String>()
@@ -69,6 +70,7 @@ internal class ReadyDubbingSession(
         if (keepVisible) visible.forEach { it.terminal = true }
         else visible = emptyList()
         lastSeen = Long.MIN_VALUE
+        lastFreshAt = null
         blanks = 0
         disappeared = false
     }
@@ -97,12 +99,15 @@ internal class ReadyDubbingSession(
         val matcher = resolver ?: return
         if (capturedAt < lastSeen) return
         lastSeen = capturedAt
+        // Replaying the same capture timestamp is not independent OCR evidence.
+        val independent = fresh && lastFreshAt != capturedAt
+        if (independent) lastFreshAt = capturedAt
         val parsed = turns(reading)
         val row = reading.lines.singleOrNull()
         val turn = parsed.singleOrNull()
         val fragmentBox = row?.box
         var completed = false
-        val turns = if (youtube && fresh && turn != null && turn.speaker == null && fragmentBox != null &&
+        val turns = if (youtube && independent && turn != null && turn.speaker == null && fragmentBox != null &&
             turn.confidence >= .85f) {
             val key = fragments.complete(turn.key, fragmentBox, capturedAt, fragmentKeys, ::prefixExists)
             if(key != null) {
@@ -110,11 +115,11 @@ internal class ReadyDubbingSession(
                 listOf(turn.copy(text = byText.getValue(key).single().english))
             } else parsed
         } else {
-            if (youtube && fresh) fragments.reset()
+            if (youtube && independent) fragments.reset()
             parsed
         }
         if (turns.isEmpty()) {
-            if (fresh && reading.lines.isEmpty() && ++blanks == 2) {
+            if (independent && reading.lines.isEmpty() && ++blanks == 2) {
                 visible = emptyList()
                 disappeared = true
             }
@@ -151,7 +156,8 @@ internal class ReadyDubbingSession(
             val event = active[index]
             if (event.terminal) continue
             if (turn.speaker != null) event.speaker = turn.speaker
-            if (fresh) event.observations++
+            if (independent) event.observations++
+            val matchStarted = System.nanoTime()
             fun mark(decision: ReadyResolution) {
                 val tag = when(decision) {
                     is ReadyResolution.Hit -> "hit"
@@ -159,7 +165,11 @@ internal class ReadyDubbingSession(
                     ReadyResolution.Ambiguous -> "ambiguous"
                     ReadyResolution.AlreadyPlayed -> return
                 }
-                if (event.lastDecision != tag) { event.lastDecision = tag; diagnosed(decision) }
+                if (event.lastDecision != tag) {
+                    ReadyDiagnostics.record("match", (System.nanoTime() - matchStarted) / 1_000_000)
+                    event.lastDecision = tag
+                    diagnosed(decision)
+                }
             }
             val exact = cueIndex?.exact(turn.key) ?: byText[turn.key].orEmpty()
             if (exact.size > ReadyCueIndex.LIMIT) { ReadyDiagnostics.count("index_overflow"); mark(ReadyResolution.Ambiguous); continue }
@@ -187,16 +197,14 @@ internal class ReadyDubbingSession(
             if (crossesScene && candidate == null) { mark(ReadyResolution.Ambiguous); continue }
             val linkedTransition = crossesScene && candidate?.predecessor == previous?.id
             if ((backward || (crossesScene && !linkedTransition)) &&
-                (!fresh || event.observations < 2 || turn.confidence < .85f)) {
+                (!independent || event.observations < 2 || turn.confidence < .85f)) {
                 mark(ReadyResolution.Ambiguous); continue
             }
             if (crossesScene || backward) advance()
 
             val observedAnchor = anchor?.takeUnless { disappeared && candidate?.id == it.id }?.id
-            val matchStarted = System.nanoTime()
             val resolution = matcher.resolve(turn.text, epoch, event.number, scene, speaker,
                 observedAnchor, turn = event.slot)
-            ReadyDiagnostics.record("match", (System.nanoTime() - matchStarted) / 1_000_000)
             if (resolution is ReadyResolution.Hit && resolution.fuzzy &&
                 (turn.confidence < .85f || event.observations < 2)) {
                 mark(ReadyResolution.Ambiguous)

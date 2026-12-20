@@ -50,6 +50,13 @@ internal fun ProfessionalDubbingSettings() {
     var testing by remember { mutableStateOf(false) }
     var confirmPreview by remember { mutableStateOf<Pair<VoiceRequest, Int>?>(null) }
     var confirmRecovery by remember { mutableStateOf<VoiceRequest?>(null) }
+    var readyWarmAudio by remember { mutableStateOf(settings.experimentalReadyWarmAudio) }
+    SwitchRow("Hazır WAV: sıcak ses çıkışı (deneysel)",
+        "Telefon hoparlöründe ses çıkışını kısa süre yeniden kullanır. Hazır WAV ve ses kalitesi ayarları değişmez.",
+        readyWarmAudio) {
+        readyWarmAudio = it
+        settings.experimentalReadyWarmAudio = it
+    }
     var readPrompts by remember { mutableStateOf(settings.nativePromptDubbing) }
     if (settings.nativeTurkishDubbing) {
         SwitchRow("Kısa oyun komutlarını seslendir", "Türkçe okuma alanındaki kısa komutları düğme simgesi olmadan oku. Yeni sesler kredi kullanabilir.", readPrompts) {

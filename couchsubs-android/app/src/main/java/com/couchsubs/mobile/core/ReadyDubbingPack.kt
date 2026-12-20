@@ -33,11 +33,13 @@ internal sealed interface ReadyResolution {
 /** Isolated from the live voice archive. An invalid import never replaces the current pack. */
 internal class ReadyDubbingPack private constructor(
     val id: String, val title: String, val cues: List<ReadyCue>, val assets: Map<String, ReadyAsset>,
-    private val dir: File
+    private val dir: File?,
+    private val sources: Map<String, Pair<ReadyDubbingPack, String>> = emptyMap(),
 ) {
     fun pcm(render: String): ByteArray {
+        sources[render]?.let { (pack, key) -> return pack.pcm(key) }
         val a = assets.getValue(render)
-        val b = readLocal(File(dir, "${a.sha}.wav"),a.byteCount)
+        val b = readLocal(File(checkNotNull(dir), "${a.sha}.wav"),a.byteCount)
         require(b.size == a.byteCount && sha(b)==a.sha) { "Local WAV integrity" }
         return pcmPayload(b, a)
     }
@@ -146,6 +148,52 @@ internal class ReadyDubbingPack private constructor(
             val index=parseIndex(manifest) { _,a -> readLocal(File(dest,"${a.sha}.wav"),a.byteCount) }
             return ReadyDubbingPack(index.id,index.title,index.cues,index.assets,dest)
         }
+        const val MAX_GROUP_PACKS = 8
+        private const val maxGroupCues = 50_000
+        private const val maxGroupWavBytes = 256L * 1024 * 1024
+
+        /** Read-only virtual pack. Save only member IDs; installed packs stay immutable. */
+        fun openGroup(isolatedRoot: File, ids: List<String>): ReadyDubbingPack {
+            require(ids.size in 1..MAX_GROUP_PACKS && ids.distinct().size == ids.size)
+            val members = mutableListOf<ReadyDubbingPack>()
+            var cueCount = 0
+            var wavBytes = 0L
+            for (id in ids.sorted()) {
+                val pack = openInstalled(isolatedRoot, id)
+                cueCount += pack.cues.size
+                wavBytes += pack.assets.values.sumOf { it.byteCount.toLong() }
+                require(cueCount <= maxGroupCues && wavBytes <= maxGroupWavBytes) { "Group size limit" }
+                members += pack
+            }
+            if (members.size == 1) return members.single()
+            val profiles = mutableMapOf<String, Set<String>>()
+            val sources = linkedMapOf<String, Pair<ReadyDubbingPack, String>>()
+            val assets = linkedMapOf<String, ReadyAsset>()
+            val cues = members.flatMap { pack ->
+                // A repeated character label may refer to another game, hence it cannot safely
+                // change to a different approved voice within the same active group.
+                pack.cues.groupBy { ReadyDubbingResolver.normalize(it.character) }.forEach { (speaker, rows) ->
+                    val voices = rows.map { it.voiceId }.toSet()
+                    val prior = profiles.putIfAbsent(speaker, voices)
+                    require(prior == null || prior == voices) { "Conflicting character voice in group" }
+                }
+                fun scoped(key: String) = "${pack.id}:$key"
+                pack.assets.forEach { (key, asset) ->
+                    assets[scoped(key)] = asset
+                    sources[scoped(key)] = pack to key
+                }
+                val idsInPack = pack.cues.mapTo(hashSetOf()) { it.id }
+                pack.cues.map { cue ->
+                    cue.copy(id = scoped(cue.id), scene = scoped(cue.scene),
+                        render = if (cue.hasWav) scoped(cue.render) else "",
+                        predecessor = cue.predecessor?.takeIf(idsInPack::contains)?.let(::scoped),
+                        next = cue.next.filter(idsInPack::contains).map(::scoped))
+                }
+            }
+            val identity = sha(("ready-catalog-v1:" + members.joinToString(":") { it.id }).toByteArray(Charsets.US_ASCII))
+            return ReadyDubbingPack(identity, members.joinToString(" + ") { it.title }, cues, assets, null, sources)
+        }
+
         fun install(archive: File, root: File): ReadyDubbingPack {
             require(archive.isFile && archive.length() in 1..archiveLimit)
             root.mkdirs(); require(Files.isDirectory(root.toPath(),LinkOption.NOFOLLOW_LINKS))

@@ -326,14 +326,26 @@ internal fun ReadyDubbingPacksSection() {
             Text(stringResource(R.string.ready_verifying), style = Tokens.Type.caption, color = Tokens.Color.secondary)
         }
         for ((id, title) in state.installed.entries.sortedBy { it.value }) {
-            val active = state.selection.id == id && state.selection.pack != null
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(title, Modifier.weight(1f), style = Tokens.Type.body, color = Tokens.Color.text)
-                if (active) Text(stringResource(R.string.ready_active), color = Tokens.Color.secondary)
-                else TextButton(enabled = !busy, onClick = {
-                    run(null, R.string.ready_open_failed) { store.select(id) }
-                }) { Text(stringResource(R.string.ready_activate)) }
+            val members = state.selection.members
+            val active = id in members && state.selection.pack != null
+            Column(Modifier.fillMaxWidth()) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(title, Modifier.weight(1f), style = Tokens.Type.body, color = Tokens.Color.text)
+                    if (active) Text(stringResource(R.string.ready_active), color = Tokens.Color.secondary)
+                    else TextButton(enabled = !busy, onClick = {
+                        run(null, R.string.ready_open_failed) { store.select(id) }
+                    }) { Text(stringResource(R.string.ready_activate)) }
+                }
+                if (state.selection.pack != null) {
+                    if (active && members.size > 1) TextButton(enabled = !busy, onClick = {
+                        run(null, R.string.ready_open_failed) { store.selectGroup(members - id) }
+                    }) { Text(stringResource(R.string.ready_group_remove)) }
+                    else if (!active) TextButton(enabled = !busy && members.size < com.couchsubs.mobile.core.ReadyDubbingPack.MAX_GROUP_PACKS,
+                        onClick = {
+                            run(null, R.string.ready_open_failed) { store.selectGroup(members + id) }
+                        }) { Text(stringResource(R.string.ready_group_add)) }
+                }
             }
         }
         if (state.selection.pack != null) {

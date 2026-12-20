@@ -8,6 +8,7 @@ import com.couchsubs.mobile.core.ReadyCueIndex
 import com.couchsubs.mobile.core.SQLiteReadyCueIndex
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
@@ -19,22 +20,33 @@ internal class ReadyPackStore(context: Context) {
     private val preferences = context.getSharedPreferences("ready-dubbing", Context.MODE_PRIVATE)
 
     data class Selection(val id: String?, val hybrid: Boolean = false, val pack: ReadyDubbingPack? = null,
-                         val invalid: Boolean = false, val index: ReadyCueIndex? = null)
+                         val invalid: Boolean = false, val index: ReadyCueIndex? = null,
+                         val members: List<String> = listOfNotNull(id))
     data class State(val selection: Selection, val installed: Map<String, String>)
 
-    private val activeId = preferences.getString("active", null)
+    private fun savedSelection(): Selection {
+        val activeId = preferences.getString("active", null)
+        val encoded = preferences.getString("active-group", null)
+        val members = if (encoded == null) listOfNotNull(activeId) else runCatching {
+            val json = JSONArray(encoded)
+            require(json.length() in 2..ReadyDubbingPack.MAX_GROUP_PACKS)
+            (0 until json.length()).map(json::getString).also { require(it.distinct().size == it.size) }
+        }.getOrElse { return Selection("invalid-ready-group", invalid = true, members = emptyList()) }
+        return Selection(activeId ?: members.firstOrNull(), preferences.getBoolean("hybrid", false), members = members)
+    }
     private val catalog = runCatching {
         val json = JSONObject(preferences.getString("catalog", "{}") ?: "{}")
         json.keys().asSequence().associateWith(json::getString)
     }.getOrDefault(emptyMap())
-    private val status = MutableStateFlow(State(Selection(activeId, preferences.getBoolean("hybrid", false)), catalog))
+    private val status = MutableStateFlow(State(savedSelection(), catalog))
     val state = status.asStateFlow()
 
     @Synchronized fun restore() {
         val current = status.value
-        val id = current.selection.id ?: return
+        val ids = current.selection.members
+        if (ids.isEmpty()) return
         if (current.selection.pack != null || current.selection.invalid) return
-        val loaded = runCatching { load(id, current.selection.hybrid) }.getOrNull()
+        val loaded = runCatching { require(ids.all { it in current.installed }); load(ids, current.selection.hybrid) }.getOrNull()
         status.value = current.copy(selection = loaded ?: current.selection.copy(invalid = true))
     }
 
@@ -65,12 +77,19 @@ internal class ReadyPackStore(context: Context) {
         }
     }
 
-    @Synchronized fun select(id: String?) {
+    fun select(id: String?) = selectGroup(listOfNotNull(id))
+
+    @Synchronized fun selectGroup(ids: List<String>) {
         val current = status.value
-        if (id == current.selection.id && current.selection.pack != null) return
-        require(id == null || id in current.installed)
-        val next = id?.let { load(it, false) } ?: Selection(null)
-        if (!preferences.edit().putString("active", id).putBoolean("hybrid", false).commit()) {
+        require(ids.size <= ReadyDubbingPack.MAX_GROUP_PACKS && ids.distinct().size == ids.size &&
+            ids.all { it in current.installed })
+        val members = ids.sorted()
+        if (members == current.selection.members && current.selection.pack != null) return
+        val next = if (members.isEmpty()) Selection(null) else load(members, false)
+        // Single selections remain readable by older versions; older builds never guess a group.
+        val edit = preferences.edit().putString("active", members.singleOrNull()).putBoolean("hybrid", false)
+        if (members.size > 1) edit.putString("active-group", JSONArray(members).toString()) else edit.remove("active-group")
+        if (!edit.commit()) {
             next.index?.close()
             error("Hazır paket seçimi kaydedilemedi.")
         }
@@ -78,9 +97,9 @@ internal class ReadyPackStore(context: Context) {
         current.selection.index?.close()
     }
 
-    private fun load(id: String, hybrid: Boolean): Selection {
-        val pack = ReadyDubbingPack.openInstalled(root, id)
-        return Selection(id, hybrid, pack, index = SQLiteReadyCueIndex.create(pack.cues))
+    private fun load(ids: List<String>, hybrid: Boolean): Selection {
+        val pack = ReadyDubbingPack.openGroup(root, ids)
+        return Selection(pack.id, hybrid, pack, index = SQLiteReadyCueIndex.create(pack.cues), members = ids)
     }
 
     @Synchronized fun setHybrid(enabled: Boolean) {
