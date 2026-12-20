@@ -101,6 +101,14 @@ data class LiveStatus(
     val youtubeOcrRead: Long = 0,
     val youtubeCaptureIssue: String? = null,
     val youtubeProjectionReady: Boolean = false,
+    val youtubeReadyOcr: String = "",
+    val youtubeReadyHits: Long = 0,
+    val youtubeReadyMisses: Long = 0,
+    val youtubeReadyFiltered: Long = 0,
+    val youtubeReadyAmbiguous: Long = 0,
+    val youtubeReadyQueued: Long = 0,
+    val youtubeReadyPlayed: Long = 0,
+    val youtubeReadyFailure: String? = null,
 ) {
     /**
      * Sunucunun olayı telefon ekranına: yeni satır öncekini üste iter; aynı cümlenin uzamış ya da düzelmiş okuması

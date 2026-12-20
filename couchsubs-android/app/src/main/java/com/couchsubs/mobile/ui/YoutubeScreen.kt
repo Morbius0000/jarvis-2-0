@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import kotlinx.coroutines.delay
 import androidx.compose.runtime.getValue
@@ -39,8 +40,20 @@ internal fun YoutubeScreen(status: LiveStatus, onBack: () -> Unit, onVoiceSettin
     val context = LocalContext.current
     var url by rememberSaveable { mutableStateOf("") }
     var player by rememberSaveable { mutableStateOf("com.google.android.youtube") }
-    var cropValues by rememberSaveable { mutableStateOf(doubleArrayOf(.62, .97, .14, .86)) }
-    val crop = CropRegion(cropValues[0], cropValues[1], cropValues[2], cropValues[3])
+    val settings = context.getSharedPreferences("youtube_crop_profiles", android.content.Context.MODE_PRIVATE)
+    val defaults = doubleArrayOf(.62, .97, .14, .86)
+    fun readCrop(key: String): DoubleArray = settings.getString(key, null)?.split(",")
+        ?.mapNotNull(String::toDoubleOrNull)?.toDoubleArray()
+        ?.takeIf { it.size == 4 && it.all { v -> v.isFinite() && v in 0.0..1.0 } && it[0] < it[1] && it[2] < it[3] }
+        ?: defaults
+    fun asCrop(a: DoubleArray) = CropRegion(a[0],a[1],a[2],a[3])
+    var landscapeDraft by rememberSaveable { mutableStateOf(readCrop("landscape")) }
+    var portraitDraft by rememberSaveable { mutableStateOf(readCrop("portrait")) }
+    val preview by com.couchsubs.mobile.service.FramePreview.youtubeFrame.collectAsState()
+    val portraitPreview = preview?.let { it.height > it.width } ?: false
+    val draft = if (portraitPreview) portraitDraft else landscapeDraft
+    val crop = asCrop(draft)
+    var saved by rememberSaveable { mutableStateOf(false) }
     val canonical = YoutubeVideoLink.canonical(url)
     var error by rememberSaveable { mutableStateOf<Int?>(null) }
     var starting by rememberSaveable { mutableStateOf(false) }
@@ -72,7 +85,7 @@ internal fun YoutubeScreen(status: LiveStatus, onBack: () -> Unit, onVoiceSettin
         } else {
             // Keep JARVIS foreground until the service has created its VirtualDisplay.
             // Opening a third-party player is a separate user action and cannot tear down capture.
-            runCatching { TranslationService.startYoutube(context, data, crop) }.fold(
+            runCatching { TranslationService.startYoutube(context, data, asCrop(readCrop("landscape")), asCrop(readCrop("portrait"))) }.fold(
                 onSuccess = { started ->
                     starting = started
                     if (!started) error = R.string.youtube_busy
@@ -99,9 +112,20 @@ internal fun YoutubeScreen(status: LiveStatus, onBack: () -> Unit, onVoiceSettin
         error?.let { Text(stringResource(it)) }
         status.error?.let { Text(it) }
         Text(stringResource(R.string.youtube_crop))
-        RegionPreview(crop, matchFrameAspect = true) { value ->
-            cropValues = doubleArrayOf(value.top, value.bottom, value.left, value.right)
-            if (active) TranslationService.youtubeRegion(value)
+        RegionPreview(crop, matchFrameAspect = true, youtubePreview = true) { value ->
+            val chosen = doubleArrayOf(value.top,value.bottom,value.left,value.right)
+            if (portraitPreview) portraitDraft = chosen else landscapeDraft = chosen
+            saved = false
+        }
+        SecondaryButton(stringResource(R.string.youtube_save_crop), Modifier.fillMaxWidth()) {
+            val key = if (portraitPreview) "portrait" else "landscape"
+            settings.edit().putString(key, draft.joinToString(",")).apply()
+            if (active) TranslationService.youtubeRegion(crop, portraitPreview)
+            saved = true
+        }
+        if (saved) Text(stringResource(R.string.youtube_crop_saved))
+        if (ready) SecondaryButton(stringResource(R.string.youtube_refresh_preview), Modifier.fillMaxWidth()) {
+            TranslationService.refreshYoutubePreview()
         }
         if (starting || (active && !ready)) Text(stringResource(R.string.youtube_starting))
         if (!active) {
@@ -135,14 +159,25 @@ internal fun YoutubeScreen(status: LiveStatus, onBack: () -> Unit, onVoiceSettin
             Text(if (status.youtubePaused) stringResource(R.string.youtube_paused) else status.phase)
             status.youtubeCaptureIssue?.takeUnless { it == status.phase && !status.youtubePaused }?.let { Text(it) }
             Text(stringResource(R.string.youtube_frame_counts, status.framesReceived, status.youtubeOcrSubmitted, status.youtubeOcrRead))
-            PrimaryButton(stringResource(R.string.youtube_open_video), Modifier.fillMaxWidth(), enabled = ready && canonical != null) { launchVideo() }
+            if (status.youtubeReadyOcr.isNotBlank()) Text(stringResource(R.string.youtube_last_ocr, status.youtubeReadyOcr))
+            Text(stringResource(R.string.youtube_ready_stats, status.youtubeReadyHits, status.youtubeReadyMisses,
+                status.youtubeReadyAmbiguous, status.youtubeReadyQueued, status.youtubeReadyPlayed))
+            Text(stringResource(R.string.youtube_ready_filtered, status.youtubeReadyFiltered))
+            status.youtubeReadyFailure?.let {
+                Text(stringResource(when(it) {
+                    "media" -> R.string.youtube_ready_media_error
+                    "queue" -> R.string.youtube_ready_queue_error
+                    else -> R.string.youtube_ready_play_error
+                }))
+            }
+            PrimaryButton(stringResource(R.string.youtube_return_selected), Modifier.fillMaxWidth(), enabled = ready && canonical != null) { launchVideo() }
             if (status.youtubePaused) {
                 PrimaryButton(stringResource(R.string.youtube_resume), Modifier.fillMaxWidth(), enabled = ready) {
                     TranslationService.pauseYoutube(false)
                     context.findActivity()?.moveTaskToBack(true)
                 }
             } else {
-                SecondaryButton(stringResource(R.string.youtube_back_to_player), Modifier.fillMaxWidth(), enabled = ready) {
+                SecondaryButton(stringResource(R.string.youtube_return_previous), Modifier.fillMaxWidth(), enabled = ready) {
                     context.findActivity()?.moveTaskToBack(true)
                 }
                 SecondaryButton(stringResource(R.string.youtube_pause), Modifier.fillMaxWidth()) { TranslationService.pauseYoutube(true) }

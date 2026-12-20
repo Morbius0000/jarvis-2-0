@@ -33,4 +33,15 @@
     <string name="youtube_black_image">Paylaşılan kareler siyah görünüyor. Oynatıcıyı ve paylaşım seçimini kontrol edin. Korumalı içerik okunamayabilir.</string>
     <string name="youtube_starting">Ekran paylaşımı hazırlanıyor…</string>
     <string name="youtube_start_timeout">Yakalama başlatılamadı. Android’de doğru oynatıcıyı seçtiğinizden emin olun.</string>
+    <string name="youtube_save_crop">Alanı kaydet</string>
+    <string name="youtube_crop_saved">Altyazı alanı kaydedildi.</string>
+    <string name="youtube_refresh_preview">Sonraki temiz kareyi al (oynatıcıya dönün)</string>
+    <string name="youtube_last_ocr">Son OCR: %1$s</string>
+    <string name="youtube_ready_stats">Hazır dublaj: %1$d eşleşme · %2$d eşleşmeyen · %3$d belirsiz · %4$d kuyrukta · %5$d oynatıldı</string>
+    <string name="youtube_ready_media_error">Son hata: WAV okunamadı veya doğrulanamadı.</string>
+    <string name="youtube_ready_queue_error">Son hata: yerel oynatma kuyruğu repliği kabul etmedi.</string>
+    <string name="youtube_ready_play_error">Son hata: telefon PCM oynatımı tamamlanmadı.</string>
+    <string name="youtube_return_selected">Seçili oynatıcıya dön</string>
+    <string name="youtube_return_previous">Önceki ekrana dön</string>
+    <string name="youtube_ready_filtered">Alan filtresinden geçmeyen OCR kareleri: %1$d</string>
 </resources>

@@ -9,6 +9,7 @@ internal class ReadyDubbingSession(
     private val cancelPlayback: () -> Unit,
     private val admit: (ReadyDubbingPack, ReadyResolution.Hit, Long, Long) -> Boolean,
     private val fallback: (SpokenLine, Long, Long) -> Boolean,
+    private val diagnosed: (ReadyResolution) -> Unit = {},
 ) {
     private data class Turn(val text: String, val speaker: String?, val confidence: Float) {
         val key = ReadyDubbingResolver.normalize(text)
@@ -20,6 +21,7 @@ internal class ReadyDubbingSession(
                 ReadyDubbingResolver.normalize(speaker.orEmpty()) == ReadyDubbingResolver.normalize(turn.speaker))
         var terminal = false
         var observations = 0
+        var lastDecision: String? = null
     }
 
     var epoch = 0L
@@ -36,6 +38,8 @@ internal class ReadyDubbingSession(
     private var blanks = 0
     private var disappeared = false
     private var lastSeen = Long.MIN_VALUE
+    private val fragments = YoutubeFragments()
+    private var fragmentKeys = emptyMap<String,Int>()
 
     fun select(next: ReadyDubbingPack?, allowHybrid: Boolean) {
         if (pack === next && hybrid == allowHybrid) return
@@ -43,6 +47,8 @@ internal class ReadyDubbingSession(
         hybrid = allowHybrid
         resolver = next?.let { ReadyDubbingResolver(it.cues) }
         byText = next?.cues.orEmpty().groupBy { ReadyDubbingResolver.normalize(it.english) }
+        fragmentKeys = byText.mapValues { it.value.size }
+        fragments.reset()
         sceneStarts = next?.cues.orEmpty().groupBy { it.scene }.mapValues { (_, cues) -> cues.minOf { it.order } }
         val names = next?.cues.orEmpty().map { it.character }.distinct()
         speakers = names.associateBy(ReadyDubbingResolver::normalize) +
@@ -61,6 +67,7 @@ internal class ReadyDubbingSession(
     }
 
     private fun advance() {
+        fragments.reset()
         epoch++
         resolver?.activate(epoch)
         anchor = null
@@ -69,12 +76,36 @@ internal class ReadyDubbingSession(
 
     fun matches(reading: Reading): Boolean = turns(reading).any { it.key in byText }
 
-    fun observe(reading: Reading, capturedAt: Long, fresh: Boolean) {
+    // Pure crop-filter hint. The fragment state machine alone can admit a full reconstructed cue.
+    fun matchesYoutube(reading: Reading): Boolean {
+        val turns = turns(reading)
+        if (turns.any { it.key in byText }) return true
+        val candidate = turns.singleOrNull() ?: return false
+        if (candidate.speaker != null || candidate.confidence < .85f || candidate.key.length < 6) return false
+        return fragmentKeys.keys.any { it.startsWith("${candidate.key} ") || it.endsWith(" ${candidate.key}") }
+    }
+
+    fun observe(reading: Reading, capturedAt: Long, fresh: Boolean, youtube: Boolean = false) {
         val current = pack ?: return
         val matcher = resolver ?: return
         if (capturedAt < lastSeen) return
         lastSeen = capturedAt
-        val turns = turns(reading)
+        val parsed = turns(reading)
+        val row = reading.lines.singleOrNull()
+        val turn = parsed.singleOrNull()
+        val fragmentBox = row?.box
+        var completed = false
+        val turns = if (youtube && fresh && turn != null && turn.speaker == null && fragmentBox != null &&
+            turn.confidence >= .85f) {
+            val key = fragments.complete(turn.key, fragmentBox, capturedAt, fragmentKeys)
+            if(key != null) {
+                completed = true
+                listOf(turn.copy(text = byText.getValue(key).single().english))
+            } else parsed
+        } else {
+            if (youtube && fresh) fragments.reset()
+            parsed
+        }
         if (turns.isEmpty()) {
             if (fresh && reading.lines.isEmpty() && ++blanks == 2) {
                 visible = emptyList()
@@ -114,14 +145,27 @@ internal class ReadyDubbingSession(
             if (event.terminal) continue
             if (turn.speaker != null) event.speaker = turn.speaker
             if (fresh) event.observations++
+            fun mark(decision: ReadyResolution) {
+                if (!youtube) return
+                val tag = when(decision) {
+                    is ReadyResolution.Hit -> "hit"
+                    ReadyResolution.Miss -> "miss"
+                    ReadyResolution.Ambiguous -> "ambiguous"
+                    ReadyResolution.AlreadyPlayed -> return
+                }
+                if (event.lastDecision != tag) { event.lastDecision = tag; diagnosed(decision) }
+            }
             val exact = byText[turn.key].orEmpty()
             val candidate = exact.singleOrNull()
             val previous = anchor
             val scene = exact.map { it.scene }.distinct().singleOrNull() ?: previous?.scene
-            if (scene == null) continue
-            if (turn.speaker != null && speakers[ReadyDubbingResolver.normalize(turn.speaker)] == null) continue
+            if (scene == null) { mark(if(exact.isEmpty()) ReadyResolution.Miss else ReadyResolution.Ambiguous); continue }
+            if (turn.speaker != null && speakers[ReadyDubbingResolver.normalize(turn.speaker)] == null) { mark(ReadyResolution.Ambiguous); continue }
             val speaker = turn.speaker?.let { speakers[ReadyDubbingResolver.normalize(it)] }
-            if (speaker != null && exact.isNotEmpty() && exact.none { it.character == speaker }) continue
+            if (speaker != null && exact.isNotEmpty() && exact.none { it.character == speaker }) { mark(ReadyResolution.Ambiguous); continue }
+            if (youtube && previous == null && speaker == null && (turn.key.length < 10 || !turn.key.contains(' '))) {
+                mark(ReadyResolution.Ambiguous); continue
+            }
 
             val backward = candidate != null && previous != null && scene == previous.scene && candidate.order < previous.order
             if (backward && event.observations < 2) continue
@@ -135,6 +179,7 @@ internal class ReadyDubbingSession(
             val observedAnchor = anchor?.takeUnless { disappeared && candidate?.id == it.id }?.id
             val resolution = matcher.resolve(turn.text, epoch, event.number, scene, speaker,
                 observedAnchor ?: "scene-start".takeIf { atSceneStart }, turn = event.slot)
+            mark(resolution)
             when (resolution) {
                 is ReadyResolution.Hit -> {
                     if (admit(current, resolution, epoch, capturedAt)) {
@@ -147,7 +192,7 @@ internal class ReadyDubbingSession(
                 ReadyResolution.Miss -> {
                     // The known scene, independent OCR observations and an explicit speaker label
                     // are all required before a single independently parsed turn can leave the device.
-                    if (turns.size == 1 && speaker != null && anchor != null && turn.confidence >= .85f &&
+                    if (!completed && turns.size == 1 && speaker != null && anchor != null && turn.confidence >= .85f &&
                         event.observations >= 2 && turn.key.count { it == ' ' } >= 3 &&
                         resolution.allowsLiveFallback(hybrid) && byText.keys.none { near(it, turn.key) }) {
                         if (fallback(SpokenLine(turn.text, "", speaker), epoch, capturedAt)) {

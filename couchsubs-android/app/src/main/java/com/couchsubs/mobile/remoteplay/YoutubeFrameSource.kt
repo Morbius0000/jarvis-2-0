@@ -29,6 +29,7 @@ internal class YoutubeFrameSource(
     private val onPreview: (VideoFrame) -> Unit,
     private val onInterrupted: () -> Unit,
     private val onStatus: (Status) -> Unit,
+    private val onGeometry: (Int, Int) -> Unit = { _, _ -> },
     private val onProjectionReady: () -> Unit = {},
     private val onEnded: (Failure) -> Unit,
     private val sampleInterval: () -> Long,
@@ -107,6 +108,7 @@ internal class YoutubeFrameSource(
                     DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, source.surface, null, handler)
                     ?: error("Virtual display unavailable")
                 visibleSince = SystemClock.elapsedRealtime()
+                onGeometry(w, h)
                 onProjectionReady()
                 handler.post(captureMonitor)
             }.onFailure { fail(failure, it) }
@@ -148,6 +150,7 @@ internal class YoutubeFrameSource(
             active.resize(w, h, density())
             active.surface = next.surface
             reader = next
+            onGeometry(w, h)
             gray = null
             invalidImage = false
             darkSince = null
@@ -216,7 +219,7 @@ internal class YoutubeFrameSource(
                     val luma = frame.buffer.array()
                     val black = luma.indices.step(maxOf(1, luma.size / 256)).all { (luma[it].toInt() and 255) <= 3 }
                     darkSince = if (black) darkSince ?: now else null
-                    onPreview(frame)
+                    if (!black) onPreview(frame)
                 }
                 reportCapture(now)
                 if (sample && !userPaused && !jarvisVisible && !closed.get()) {

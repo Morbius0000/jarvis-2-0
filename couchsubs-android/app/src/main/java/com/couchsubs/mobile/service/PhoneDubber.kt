@@ -185,7 +185,7 @@ class PhoneDubber(context: Context, provider: ProfessionalVoiceProvider? = null)
 
     internal fun enqueueReady(asset: ReadyAsset, capturedAt: Long, stillCurrent: () -> Boolean,
                               load: () -> ByteArray, onInvalidMedia: () -> Unit,
-                              onPlayed: () -> Unit = {}): Boolean = synchronized(admissionLock) {
+                              onPlayed: () -> Unit = {}, onPlaybackFailed: () -> Unit = {}): Boolean = synchronized(admissionLock) {
         if (!stillCurrent()) return false
         val number = generation.get()
         val speechId = speechIds.incrementAndGet()
@@ -207,6 +207,12 @@ class PhoneDubber(context: Context, provider: ProfessionalVoiceProvider? = null)
                         onPlayed()
                     } else if (generation.get() == number && stillCurrent()) {
                         Log.w(TAG, "Ready PCM playback failed")
+                        onPlaybackFailed()
+                    }
+                } catch (error: Exception) {
+                    if (generation.get() == number && stillCurrent()) {
+                        Log.w(TAG, "Ready PCM delivery error", error)
+                        onPlaybackFailed()
                     }
                 } finally {
                     pendingSpeech.remove(speechId)

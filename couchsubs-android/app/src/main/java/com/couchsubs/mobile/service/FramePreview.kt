@@ -15,6 +15,21 @@ object FramePreview {
     private const val WIDTH = 320
     private const val INTERVAL_MS = 250L
 
+    private val youtubeState = MutableStateFlow<Bitmap?>(null)
+    val youtubeFrame: StateFlow<Bitmap?> = youtubeState
+    private val youtube = com.couchsubs.mobile.core.YoutubePreviewPolicy<Bitmap>()
+    @Synchronized internal fun youtubeInterrupted() = youtube.interrupt()
+    @Synchronized internal fun youtubeReset(clear: Boolean) {
+        youtube.reset()
+        if (clear) youtubeState.value = null
+    }
+    @Synchronized internal fun youtubeOffer(frame: VideoFrame, at: Long, stillVisible: () -> Boolean) {
+        if (!stillVisible()) return
+        toBitmap(frame)?.let { bitmap ->
+            youtube.offer(frame.width, frame.height, at, bitmap)?.let { youtubeState.value = it }
+        }
+    }
+
     private val state = MutableStateFlow<Bitmap?>(null)
     val frame: StateFlow<Bitmap?> = state
     @Volatile private var watchers = 0
@@ -35,8 +50,12 @@ object FramePreview {
     fun offer(frame: VideoFrame, now: Long, retain: Boolean = false) {
         if ((!retain && watchers == 0) || now - last < INTERVAL_MS) return
         last = now
+        toBitmap(frame)?.let { state.value = it }
+    }
+
+    private fun toBitmap(frame: VideoFrame): Bitmap? =
         try {
-            if (frame.width <= 0 || frame.height <= 0) return
+            if (frame.width <= 0 || frame.height <= 0) null else {
             val height = (WIDTH.toLong() * frame.height / frame.width).toInt().coerceAtLeast(1)
             val buffer = frame.buffer
             val pixels = IntArray(WIDTH * height)
@@ -48,9 +67,9 @@ object FramePreview {
                     pixels[y * WIDTH + x] = (0xff shl 24) or (v shl 16) or (v shl 8) or v
                 }
             }
-            state.value = Bitmap.createBitmap(pixels, WIDTH, height, Bitmap.Config.ARGB_8888)
+            Bitmap.createBitmap(pixels, WIDTH, height, Bitmap.Config.ARGB_8888)
+            }
         } catch (error: RuntimeException) {
-            // Kare okunamadı (sınır dışı); sonraki karede yeniden denenir.
+            null
         }
-    }
 }

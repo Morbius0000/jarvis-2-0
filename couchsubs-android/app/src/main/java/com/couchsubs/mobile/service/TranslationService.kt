@@ -99,8 +99,9 @@ class TranslationService : Service() {
         private const val ACTION_YOUTUBE_PAUSE = "com.couchsubs.mobile.YOUTUBE_PAUSE"
         private const val EXTRA_CONSENT = "projectionConsent"
         private const val EXTRA_REGION = "projectionRegion"
+        private const val EXTRA_PORTRAIT = "projectionPortraitRegion"
 
-        fun startYoutube(context: Context, consent: Intent, crop: CropRegion): Boolean {
+        fun startYoutube(context: Context, consent: Intent, crop: CropRegion, portrait: CropRegion = crop): Boolean {
             if (Build.VERSION.SDK_INT < 34 ||
                 current?.begun == true || LiveState.status.value.running) return false
             LiveState.update { it.copy(error = null, youtubeProjectionReady = false) }
@@ -108,17 +109,20 @@ class TranslationService : Service() {
                 action = ACTION_YOUTUBE
                 putExtra(EXTRA_CONSENT, consent)
                 putExtra(EXTRA_REGION, doubleArrayOf(crop.top, crop.bottom, crop.left, crop.right))
+                putExtra(EXTRA_PORTRAIT, doubleArrayOf(portrait.top, portrait.bottom, portrait.left, portrait.right))
             })
             return true
         }
 
-        fun youtubeRegion(crop: CropRegion) {
+        fun youtubeRegion(crop: CropRegion, portrait: Boolean? = null) {
             val service = current?.takeIf { it.youtube } ?: return
             synchronized(service.youtubeDispatch) {
-                service.region = crop
+                service.region = service.youtubeCrops.save(crop, portrait ?: service.youtubeCrops.isPortrait)
                 service.flushYoutube()
             }
         }
+
+        fun refreshYoutubePreview() { FramePreview.youtubeReset(clear = false) }
 
         internal fun youtubeCapturedFrames(): Long =
             (current?.session as? YoutubeFrameSource)?.framesReceived ?: 0
@@ -196,6 +200,7 @@ class TranslationService : Service() {
         /** Uygulamanın ekranı öne geldi (MainActivity.onStart): arka planda geçen süre ve şimdiki ısı günlüğe yazılır. */
         fun appReturned() {
             youtubeUiVisible = true
+            FramePreview.youtubeInterrupted()
             val service = current ?: return
             (service.session as? YoutubeFrameSource)?.setJarvisVisible(true)
             if (service.backgroundSince == 0L) return
@@ -553,12 +558,14 @@ class TranslationService : Service() {
     private var lastYoutubeReadEpoch = -1
     private val youtubeOcrSubmitted = java.util.concurrent.atomic.AtomicLong()
     private val youtubeOcrRead = java.util.concurrent.atomic.AtomicLong()
+    private var youtubeCrops = com.couchsubs.mobile.core.YoutubeCropProfiles(CropRegion())
     private val youtubeSubtitles = YoutubeSubtitleGate()
 
     private var readySettingsJob: kotlinx.coroutines.Job? = null
     private val readyPlayback by lazy {
         ReadyPlayback(Services.readyPacks, { Services.dubber }, { Services.dubberIfCreated?.stop() },
             shown = { pack, hit, capturedAt ->
+                if (youtube && !destroyed) LiveState.update { it.copy(youtubeReadyQueued = it.youtubeReadyQueued + 1) }
                 val cue = hit.cue
                 detector.noteDialogue()
                 val number = (com.couchsubs.mobile.core.monotonicClock() - capturedAt).toInt().coerceAtLeast(0)
@@ -566,7 +573,17 @@ class TranslationService : Service() {
                 LiveState.shown(com.couchsubs.mobile.core.ShownPair(cue.english, cue.turkish, "paket", pack.id,
                     totalMs = number, displayOnly = true), pack.title)
             },
-            translated = { line -> server?.sendSubtitle(line.turkish, SubtitlePipeline.readingTime(line.turkish)) })
+            translated = { line -> server?.sendSubtitle(line.turkish, SubtitlePipeline.readingTime(line.turkish)) },
+            played = { if(youtube && !destroyed) LiveState.update { it.copy(youtubeReadyPlayed = it.youtubeReadyPlayed + 1) } },
+            failed = { reason -> if(youtube && !destroyed) LiveState.update { it.copy(youtubeReadyFailure = reason) } },
+            diagnosed = { outcome -> if(youtube && !destroyed) LiveState.update {
+                when(outcome) {
+                    is com.couchsubs.mobile.core.ReadyResolution.Hit -> it.copy(youtubeReadyHits = it.youtubeReadyHits + 1)
+                    com.couchsubs.mobile.core.ReadyResolution.Miss -> it.copy(youtubeReadyMisses = it.youtubeReadyMisses + 1)
+                    com.couchsubs.mobile.core.ReadyResolution.Ambiguous -> it.copy(youtubeReadyAmbiguous = it.youtubeReadyAmbiguous + 1)
+                    else -> it
+                }
+            } })
     }
 
     private fun readyMode() = !demo && Services.readyPacks.state.value.selection.id != null
@@ -933,12 +950,24 @@ class TranslationService : Service() {
             }
             youtube = true
             region = CropRegion(crop[0], crop[1], crop[2], crop[3])
-            FramePreview.clear()
+            youtubeCrops = com.couchsubs.mobile.core.YoutubeCropProfiles(region)
+            intent.getDoubleArrayExtra(EXTRA_PORTRAIT)?.takeIf { it.size == 4 }?.let {
+                youtubeCrops.save(CropRegion(it[0],it[1],it[2],it[3]), true)
+            }
+            FramePreview.youtubeReset(clear = true)
             FrameSourceFactory { context, frame, _ ->
                 YoutubeFrameSource(context, android.app.Activity.RESULT_OK, consent,
                     onFrame = frame,
-                    onPreview = { if (!destroyed) FramePreview.offer(it, System.currentTimeMillis(), retain = true) },
-                    onInterrupted = ::flushYoutube,
+                    onPreview = { frame ->
+                        if (!destroyed && !youtubeUiVisible) FramePreview.youtubeOffer(frame, android.os.SystemClock.elapsedRealtime()) { !destroyed && !youtubeUiVisible }
+                    },
+                    onInterrupted = { FramePreview.youtubeInterrupted(); flushYoutube() },
+                    onGeometry = { width, height ->
+                        synchronized(youtubeDispatch) {
+                            region = youtubeCrops.geometry(width, height)
+                            flushYoutube()
+                        }
+                    },
                     onStatus = { status ->
                         if (!destroyed) LiveState.update {
                             val phase = getString(when (status) {
@@ -2308,15 +2337,19 @@ class TranslationService : Service() {
                 val active = syncReadySelection()
                 if (destroyed || frameGeneration != sourceGeneration || readyEpoch != readyPlayback.session.epoch ||
                     (youtube && (youtubePaused || youtubeUiVisible || captureEpoch != youtubeEpoch))) return
+                if (youtube && !reused) LiveState.update { it.copy(youtubeReadyOcr =
+                    result.lines.joinToString(" / ") { line -> line.text }.take(240)) }
                 if (youtube && !admitsYoutubeSubtitles(result, capturedAt)) return
                 if (active && settings.sourceLanguage == "en") {
                     if (detector.menu || unconfirmed || phone != null || cards != null) {
                         resetReadyPlayback(keepVisible = true)
                     } else {
                         val reading = if (youtube) youtubeSubtitles.filter(result, area.box, maxLines = 4,
-                            knownLocalCue = readyPlayback.session::matches)
+                            knownLocalCue = readyPlayback.session::matchesYoutube)
                         else result.subtitleBlock(area.box, rapidDialogue = readyPlayback.session::matches)
-                        readyPlayback.session.observe(reading, capturedAt, fresh = !reused)
+                        if (youtube && !reused && result.lines.isNotEmpty() && reading.lines.isEmpty())
+                            LiveState.update { it.copy(youtubeReadyFiltered = it.youtubeReadyFiltered + 1) }
+                        readyPlayback.session.observe(reading, capturedAt, fresh = !reused, youtube = youtube)
                     }
                 }
                 active

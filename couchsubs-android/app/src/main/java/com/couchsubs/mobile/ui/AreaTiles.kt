@@ -374,12 +374,12 @@ private fun presetName(preset: ExtraAreaPreset) = stringResource(when (preset) {
  * [onChange] bırakınca bir kez çağrılır, ayar her harekette yazılmaz (GitHub #802; Windows RegionPicker, Mac RegionDrag).
  */
 @Composable
-fun RegionPreview(region: CropRegion, centered: Boolean = false, matchFrameAspect: Boolean = false, onChange: (CropRegion) -> Unit) {
+fun RegionPreview(region: CropRegion, centered: Boolean = false, matchFrameAspect: Boolean = false, youtubePreview: Boolean = false, onChange: (CropRegion) -> Unit) {
     DisposableEffect(Unit) {
         FramePreview.watch(true)
         onDispose { FramePreview.watch(false) }
     }
-    val frame by FramePreview.frame.collectAsState()
+    val frame by (if (youtubePreview) FramePreview.youtubeFrame else FramePreview.frame).collectAsState()
     val current by rememberUpdatedState(region)
     val change by rememberUpdatedState(onChange)
     val evenly by rememberUpdatedState(centered)

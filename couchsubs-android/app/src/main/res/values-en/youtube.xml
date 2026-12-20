@@ -33,4 +33,15 @@
     <string name="youtube_black_image">The captured frames appear black. Check the player and the shared app. Protected content may be unavailable.</string>
     <string name="youtube_starting">Preparing screen capture…</string>
     <string name="youtube_start_timeout">Capture did not start. Check that you selected the intended player in Android.</string>
+    <string name="youtube_save_crop">Save region</string>
+    <string name="youtube_crop_saved">Subtitle region saved.</string>
+    <string name="youtube_refresh_preview">Refresh from player (switch back after tapping)</string>
+    <string name="youtube_last_ocr">Last OCR: %1$s</string>
+    <string name="youtube_ready_stats">Ready dub: %1$d matched · %2$d unmatched · %3$d ambiguous · %4$d queued · %5$d played</string>
+    <string name="youtube_ready_media_error">Last error: WAV could not be read or verified.</string>
+    <string name="youtube_ready_queue_error">Last error: local playback queue rejected the cue.</string>
+    <string name="youtube_ready_play_error">Last error: phone PCM playback did not complete.</string>
+    <string name="youtube_return_selected">Return to selected player</string>
+    <string name="youtube_return_previous">Return to previous screen</string>
+    <string name="youtube_ready_filtered">OCR frames rejected by the region filter: %1$d</string>
 </resources>

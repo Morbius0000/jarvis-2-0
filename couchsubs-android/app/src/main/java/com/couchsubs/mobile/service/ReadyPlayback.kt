@@ -22,6 +22,8 @@ internal class ReadyPlayback(
     private val shown: (ReadyDubbingPack, ReadyResolution.Hit, Long) -> Unit,
     private val translated: (SpokenLine) -> Unit,
     private val played: (ReadyResolution.Hit) -> Unit = {},
+    private val failed: (String) -> Unit = {},
+    diagnosed: (ReadyResolution) -> Unit = {},
 ) {
     private val cache = ReadyPcmCache()
     private val warm = ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS, ArrayBlockingQueue(1),
@@ -31,7 +33,7 @@ internal class ReadyPlayback(
     @Volatile private var ticket = Any()
     private var selection = ReadyPackStore.Selection(null)
     var translator: TextTranslator? = null
-    val session = ReadyDubbingSession(::cancel, ::admit, ::fallback)
+    val session = ReadyDubbingSession(::cancel, ::admit, ::fallback, diagnosed)
 
     fun refresh(next: ReadyPackStore.Selection): Boolean {
         if (selection == next) return false
@@ -60,8 +62,11 @@ internal class ReadyPlayback(
         val cached = if (phone.liveQueueDepth().second < 2) cache.read(epoch, pack.id, hit.cue.render) else null
         val admitted = phone.enqueueReady(asset, capturedAt, ::current,
             load = { cached ?: cache.read(epoch, pack.id, hit.cue.render) ?: pack.pcm(hit.cue.render) },
-            onInvalidMedia = { store.mediaFailed(pack) }, onPlayed = { played(hit) })
+            onInvalidMedia = { if(current()) failed("media"); store.mediaFailed(pack) },
+            onPlayed = { if(current()) played(hit) },
+            onPlaybackFailed = { if(current()) failed("playback") })
         if (!admitted) {
+            if(current()) failed("queue")
             Log.w(TAG, "Ready cue rejected: id=${hit.cue.id} order=${hit.cue.order}")
             return false
         }
