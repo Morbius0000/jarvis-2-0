@@ -95,40 +95,42 @@ class YoutubeStartupSmoke : Instrumentation() {
     private fun pauseAndSeek(activity: YoutubeStartupProbeActivity) {
         // The probe stays visible as the shared test player. Exercise the real pixel-to-OCR path.
         runOnMainSync { TranslationService.appLeft() }
-        await("real OCR without notification access", 30_000) { LiveState.status.value.youtubeOcrRead >= 2 }
-        val original = checkNotNull(TranslationService.youtubeCaptureEpoch())
+        // Read capture counters directly. The status summary can be delayed by optional model setup.
+        fun progress() = checkNotNull(TranslationService.youtubeCaptureProgress())
+        await("real OCR without notification access", 30_000) { progress().ocrReads >= 2 }
+        val original = progress().epoch
         runOnMainSync { TranslationService.pauseYoutube(true) }
         await("capture reports manual pause") {
             val status = LiveState.status.value
             status.youtubePaused && status.phase == targetContext.getString(R.string.youtube_player_paused)
         }
-        check(checkNotNull(TranslationService.youtubeCaptureEpoch()) > original)
+        check(progress().epoch > original)
         SystemClock.sleep(1100)
-        val pausedReads = LiveState.status.value.youtubeOcrSubmitted
+        val pausedReads = progress().submitted
         val pausedFrames = activity.capturedFrames()
         runOnMainSync { activity.showPlayerText("Pause") }
         await("frames still arrive while dubbing is paused") { activity.capturedFrames() > pausedFrames }
         SystemClock.sleep(1100)
-        check(LiveState.status.value.youtubeOcrSubmitted == pausedReads) { "OCR was submitted during the manual pause" }
+        check(progress().submitted == pausedReads) { "OCR was submitted during the manual pause" }
 
         runOnMainSync {
             activity.showPlayerText("We are ready to go.")
             TranslationService.pauseYoutube(false)
         }
         await("OCR resumes after manual pause") {
-            !LiveState.status.value.youtubePaused && LiveState.status.value.youtubeOcrSubmitted > pausedReads
+            !LiveState.status.value.youtubePaused && progress().submitted > pausedReads
         }
         for ((timer, dialogue) in listOf("01:40 / 05:00" to "Look across the river.",
             "00:15 / 05:00" to "The boat is ready.")) {
-            val before = checkNotNull(TranslationService.youtubeCaptureEpoch())
+            val before = progress().epoch
             runOnMainSync { activity.showPlayerText(timer) }
-            await("visible seek interruption", 20_000) { checkNotNull(TranslationService.youtubeCaptureEpoch()) > before }
-            val interrupted = TranslationService.youtubeCaptureEpoch()
+            await("visible seek interruption", 20_000) { progress().epoch > before }
+            val interrupted = progress().epoch
             SystemClock.sleep(600)
-            check(TranslationService.youtubeCaptureEpoch() == interrupted) { "Repeated player controls flushed the same seek again" }
-            val reads = LiveState.status.value.youtubeOcrRead
+            check(progress().epoch == interrupted) { "Repeated player controls flushed the same seek again" }
+            val reads = progress().ocrReads
             runOnMainSync { activity.showPlayerText(dialogue) }
-            await("OCR resumes after visual seek") { LiveState.status.value.youtubeOcrRead >= reads + 2 }
+            await("OCR resumes after visual seek") { progress().ocrReads >= reads + 2 }
             // The production gate waits for a stable frame after the controls disappear.
             SystemClock.sleep(600)
         }
@@ -179,6 +181,8 @@ class YoutubeStartupSmoke : Instrumentation() {
             if (ready()) return
             SystemClock.sleep(100)
         }
-        error("Timed out waiting for $label")
+        val progress = TranslationService.youtubeCaptureProgress()
+        error("Timed out waiting for $label. Phase=${LiveState.status.value.phase}, " +
+            "frames=${TranslationService.youtubeCapturedFrames()}, counters=$progress")
     }
 }

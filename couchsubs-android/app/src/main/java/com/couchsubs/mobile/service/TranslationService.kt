@@ -121,7 +121,11 @@ class TranslationService : Service() {
         internal fun youtubeCapturedFrames(): Long =
             (current?.session as? YoutubeFrameSource)?.framesReceived ?: 0
 
-        internal fun youtubeCaptureEpoch(): Int? = current?.takeIf { it.youtube }?.youtubeEpoch
+        internal data class YoutubeCaptureProgress(val epoch: Int, val submitted: Long, val ocrReads: Long)
+
+        internal fun youtubeCaptureProgress(): YoutubeCaptureProgress? = current?.takeIf { it.youtube }?.let {
+            YoutubeCaptureProgress(it.youtubeEpoch, it.youtubeOcrSubmitted.get(), it.youtubeOcrRead.get())
+        }
 
         fun pauseYoutube(paused: Boolean) {
             current?.takeIf { it.youtube }?.setYoutubePaused(paused)
