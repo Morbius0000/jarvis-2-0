@@ -16,6 +16,7 @@ import com.couchsubs.mobile.core.Reading
 import com.couchsubs.mobile.core.ReadyCue
 import com.couchsubs.mobile.core.ReadyDubbingResolver
 import com.couchsubs.mobile.core.TextLine
+import com.couchsubs.mobile.core.TextTranslator
 import com.couchsubs.mobile.core.VoiceQuote
 import com.couchsubs.mobile.core.VoiceRequest
 import java.io.File
@@ -46,7 +47,9 @@ internal class ReadyDubbingAndroidSmoke(private val instrumentation: Instrumenta
     fun reopen() {
         val outcome = runCatching {
             await("application startup restores selected package") {
-                Services.readyPacks.state.value.selection.pack?.title == "Android 14 synthetic voices"
+                runCatching {
+                    Services.readyPacks.state.value.selection.pack?.title == "Android 14 synthetic voices"
+                }.getOrDefault(false)
             }
             val selection = Services.readyPacks.state.value.selection
             check(!selection.hybrid && !selection.invalid)
@@ -127,7 +130,10 @@ internal class ReadyDubbingAndroidSmoke(private val instrumentation: Instrumenta
                 translated = { error("Unexpected live translation") },
                 played = { heard.add(it.cue.order) })
             playback = player
-            player.translator = { translationCalls.incrementAndGet(); error("Unexpected translation request") }
+            player.translator = TextTranslator {
+                translationCalls.incrementAndGet()
+                error("Unexpected translation request")
+            }
             player.refresh(selection)
             shell("svc wifi disable")
             shell("svc data disable")
