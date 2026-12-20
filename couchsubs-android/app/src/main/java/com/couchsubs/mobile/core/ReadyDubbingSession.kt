@@ -11,6 +11,7 @@ internal class ReadyDubbingSession(
     private val fallback: (SpokenLine, Long, Long) -> Boolean,
     private val diagnosed: (ReadyResolution) -> Unit = {},
     private val guardedFallback: ((SpokenLine, Long, Long, () -> Boolean) -> Boolean)? = null,
+    private val timedAdmit: ((ReadyDubbingPack, ReadyResolution.Hit, Long, Long, ReadyFrameProbe?, Long, Long, Long) -> Boolean)? = null,
 ) {
     private data class Turn(val text: String, val speaker: String?, val confidence: Float) {
         val key = ReadyDubbingResolver.normalize(text)
@@ -23,6 +24,9 @@ internal class ReadyDubbingSession(
         var terminal = false
         var observations = 0
         var lastDecision: String? = null
+        var firstAt: Long? = null
+        var firstIndependentAt: Long? = null
+        val notes = mutableSetOf<String>()
     }
 
     var epoch = 0L
@@ -31,6 +35,7 @@ internal class ReadyDubbingSession(
     private var hybrid = false
     private var resolver: ReadyDubbingResolver? = null
     private var cueIndex: ReadyCueIndex? = null
+    private var byId = emptyMap<String, ReadyCue>()
     private var byText = emptyMap<String, List<ReadyCue>>()
     private var speakers = emptyMap<String, String>()
     private var anchor: ReadyCue? = null
@@ -53,6 +58,7 @@ internal class ReadyDubbingSession(
         hybrid = allowHybrid
         cueIndex = index
         resolver = next?.let { ReadyDubbingResolver(it.cues, index) }
+        byId = next?.cues.orEmpty().associateBy { it.id }
         byText = next?.cues.orEmpty().groupBy { ReadyDubbingResolver.normalize(it.english) }
         fragmentKeys = byText.mapValues { it.value.size }
         prefixes = java.util.TreeSet(fragmentKeys.keys)
@@ -94,7 +100,7 @@ internal class ReadyDubbingSession(
         return prefixExists(candidate.key) || suffixExists(candidate.key)
     }
 
-    fun observe(reading: Reading, capturedAt: Long, fresh: Boolean, youtube: Boolean = false) {
+    fun observe(reading: Reading, capturedAt: Long, fresh: Boolean, youtube: Boolean = false, trace: ReadyFrameProbe? = null) {
         val current = pack ?: return
         val matcher = resolver ?: return
         if (capturedAt < lastSeen) return
@@ -156,7 +162,17 @@ internal class ReadyDubbingSession(
             val event = active[index]
             if (event.terminal) continue
             if (turn.speaker != null) event.speaker = turn.speaker
-            if (independent) event.observations++
+            if (independent) {
+                event.observations++
+                if (event.firstIndependentAt == null) event.firstIndependentAt = capturedAt
+            }
+            val firstAt = event.firstAt ?: (trace?.firstSeenAt ?: capturedAt).also { event.firstAt = it }
+            fun note(tag: String) {
+                if (event.notes.add(tag)) {
+                    ReadyDiagnostics.count(tag)
+                    trace?.let { ReadyDiagnostics.decision(it, event.number, event.slot, tag) }
+                }
+            }
             val matchStarted = System.nanoTime()
             fun mark(decision: ReadyResolution) {
                 val tag = when(decision) {
@@ -168,6 +184,7 @@ internal class ReadyDubbingSession(
                 if (event.lastDecision != tag) {
                     ReadyDiagnostics.record("match", (System.nanoTime() - matchStarted) / 1_000_000)
                     event.lastDecision = tag
+                    trace?.let { ReadyDiagnostics.decision(it, event.number, event.slot, tag) }
                     diagnosed(decision)
                 }
             }
@@ -176,17 +193,20 @@ internal class ReadyDubbingSession(
             val observedSpeaker = event.speaker
             val speaker = observedSpeaker?.let { speakers[ReadyDubbingResolver.normalize(it)] }
             if (observedSpeaker != null && speaker == null) {
-                ReadyDiagnostics.count("speaker_conflict"); mark(ReadyResolution.Ambiguous); continue
+                note("speaker_conflict"); mark(ReadyResolution.Ambiguous); continue
             }
             val relevant = if (speaker == null) exact else exact.filter { it.character == speaker }
             if (exact.isNotEmpty() && relevant.isEmpty()) {
-                ReadyDiagnostics.count("speaker_conflict"); mark(ReadyResolution.Ambiguous); continue
+                note("speaker_conflict"); mark(ReadyResolution.Ambiguous); continue
             }
             val candidate = relevant.singleOrNull()
             val previous = anchor
             val scene = relevant.map { it.scene }.distinct().singleOrNull() ?: previous?.scene
             if (scene == null) {
-                ReadyDiagnostics.count("no_scene"); mark(if (exact.isEmpty()) ReadyResolution.Miss else ReadyResolution.Ambiguous); continue
+                note("no_scene")
+                note(if (exact.isEmpty()) "no_scene_without_exact" else "no_scene_exact_ambiguous")
+                mark(if (exact.isEmpty()) ReadyResolution.Miss else ReadyResolution.Ambiguous)
+                continue
             }
             if (speaker == null && ReadyDubbingResolver.isGeneric(turn.key) &&
                 (previous == null || scene != previous.scene || relevant.none { it.predecessor == previous.id })) {
@@ -195,26 +215,45 @@ internal class ReadyDubbingSession(
             val backward = candidate != null && previous != null && scene == previous.scene && candidate.order < previous.order
             val crossesScene = previous != null && scene != previous.scene
             if (crossesScene && candidate == null) { mark(ReadyResolution.Ambiguous); continue }
-            val linkedTransition = crossesScene && candidate?.predecessor == previous?.id
+            val skipped = candidate?.predecessor?.let(byId::get)
+            val verifiedGap = crossesScene && candidate != null && previous != null && skipped != null &&
+                exact.size == 1 && independent && turn.confidence >= .85f && turn.key.count { it == ' ' } >= 3 &&
+                (skipped.scene == previous.scene && skipped.order > previous.order ||
+                    skipped.scene == candidate.scene && skipped.order < candidate.order) &&
+                skipped.predecessor == previous.id
+            val linkedTransition = crossesScene && (candidate?.predecessor == previous?.id || verifiedGap)
             if ((backward || (crossesScene && !linkedTransition)) &&
                 (!independent || event.observations < 2 || turn.confidence < .85f)) {
                 mark(ReadyResolution.Ambiguous); continue
             }
-            if (crossesScene || backward) advance()
+            // A verified forward predecessor across scenes is continuous speech.
+            // Do not flush admitted audio for this transition (a seek still interrupts).
+            if (backward || (crossesScene && !linkedTransition)) {
+                note("reanchor_confirmed")
+                advance()
+            } else if (linkedTransition) note("reanchor_linked")
+            else if (previous == null && candidate != null && independent && turn.confidence >= .85f &&
+                turn.key.count { it == ' ' } >= 3) note("anchor_exact")
 
-            val observedAnchor = anchor?.takeUnless { disappeared && candidate?.id == it.id }?.id
+            val observedAnchor = anchor?.takeUnless { linkedTransition || (disappeared && candidate?.id == it.id) }?.id
             val resolution = matcher.resolve(turn.text, epoch, event.number, scene, speaker,
                 observedAnchor, turn = event.slot)
             if (resolution is ReadyResolution.Hit && resolution.fuzzy &&
                 (turn.confidence < .85f || event.observations < 2)) {
+                note("ocr_near_pending")
                 mark(ReadyResolution.Ambiguous)
                 continue
             }
+            if (resolution == ReadyResolution.Miss) note("no_candidate_in_context")
             mark(resolution)
             when (resolution) {
                 is ReadyResolution.Hit -> {
                     ReadyDiagnostics.cue("matched", resolution.cue.id, resolution.cue.order, capturedAt)
-                    if (admit(current, resolution, epoch, capturedAt)) {
+                    val accepted = timedAdmit?.invoke(current, resolution, epoch, capturedAt, trace,
+                        firstAt, (capturedAt - (event.firstIndependentAt ?: capturedAt)).coerceAtLeast(0),
+                        (System.nanoTime() - matchStarted) / 1_000_000)
+                        ?: admit(current, resolution, epoch, capturedAt)
+                    if (accepted) {
                         check(matcher.commit(epoch, event.number, event.slot))
                         anchor = resolution.cue
                         disappeared = false

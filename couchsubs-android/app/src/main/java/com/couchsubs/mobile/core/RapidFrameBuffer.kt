@@ -58,8 +58,15 @@ internal class RapidFrameBuffer<T>(
         return Offer(true, dropped)
     }
 
-    @Synchronized fun take(newKey: Any, now: Long): Take<T> {
-        val dropped = prepare(newKey, now)
+    @Synchronized fun take(newKey: Any, now: Long, maxWaitMs: Long = maxAgeMs): Take<T> {
+        var dropped = prepare(newKey, now)
+        // Ready playback keeps FIFO among recently observed changes, not a backlog of
+        // disappeared frames. A still-visible duplicate refreshes lastSeenAt only.
+        while (queue.size > 1 && now - queue.last().lastSeenAt < maxWaitMs &&
+            now - queue.first().lastSeenAt >= maxWaitMs) {
+            queue.removeFirst()
+            dropped++
+        }
         return Take(queue.removeFirstOrNull(), dropped)
     }
 }

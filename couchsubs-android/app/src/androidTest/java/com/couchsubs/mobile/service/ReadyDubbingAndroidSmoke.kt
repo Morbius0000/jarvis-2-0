@@ -203,20 +203,32 @@ internal class ReadyDubbingAndroidSmoke(private val instrumentation: Instrumenta
 
             val blocked = CountDownLatch(1)
             val entered = CountDownLatch(1)
+            val diagnostics = com.couchsubs.mobile.core.ReadyDiagnostics
+            diagnostics.reset()
             try {
                 val asset = pack.assets.getValue(cues[0].render)
+                fun trace() = diagnostics.audio(cues[0].id, cues[0].order, capturedAt, null)
                 check(dubber.enqueueReady(asset, capturedAt, { true }, {
                     entered.countDown()
                     check(blocked.await(5, TimeUnit.SECONDS))
                     pack.pcm(cues[0].render)
-                }, {}))
+                }, {}, trace = trace()))
                 check(entered.await(3, TimeUnit.SECONDS))
+                await("first ready cue reaches the serial worker") {
+                    diagnostics.report().contains("queue_wait n=1 ")
+                }
                 repeat(32) {
-                    check(dubber.enqueueReady(asset, capturedAt, { true }, { pack.pcm(cues[0].render) }, {}))
+                    check(dubber.enqueueReady(asset, capturedAt, { true }, { pack.pcm(cues[0].render) }, {},
+                        trace = trace()))
                 }
                 show(cues[0])
                 check(order.isEmpty() && translationCalls.get() == 0 && providerCalls.get() == 0)
                 check(failures == listOf("queue")) { "Incorrect ready queue diagnostic $failures" }
+                check(diagnostics.report().lineSequence().any { it == "pending=33" })
+                dubber.stop("seek_or_player")
+                val stopped = diagnostics.report().lineSequence().toSet()
+                check("pending=0" in stopped && "cancelled_seek_or_player=32" in stopped &&
+                    "cancelled_seek_or_player_running=1" in stopped && "failure_playback=0" in stopped)
             } finally {
                 session.interrupt()
                 blocked.countDown()

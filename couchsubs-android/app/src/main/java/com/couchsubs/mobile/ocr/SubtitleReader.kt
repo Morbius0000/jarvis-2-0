@@ -22,6 +22,7 @@ class RegionPixels(
     /** Bölgenin karedeki sol üst köşesi (piksel). */
     val left: Int = 0, val top: Int = 0,
     val captureNanos: Long = 0,
+    val sourceCaptureNanos: Long = 0,
 ) {
     /** Kumanda simgelerinin kesileceği gri kare (NV21'in başı parlaklık düzlemidir; kopya alınmaz). */
     val gray: GrayFrame get() = GrayFrame(nv21, width, height)
@@ -68,7 +69,7 @@ class SubtitleReader(language: String = "en") : AutoCloseable {
          * ayırmasın).
          */
         fun copyRegion(frame: VideoFrame, region: CropRegion, reuse: RegionPixels? = null,
-                       maxPixels: Int = Int.MAX_VALUE): RegionPixels? {
+                       maxPixels: Int = Int.MAX_VALUE, lumaOnly: Boolean = false): RegionPixels? {
             val started = System.nanoTime()
             val frameWidth = frame.width
             val frameHeight = frame.height
@@ -99,7 +100,7 @@ class SubtitleReader(language: String = "en") : AutoCloseable {
                 for (x in 0 until width step 8) signature = 31 * signature + (out[y * width + x].toInt() and 0xf0)
             }
             // Renk düzlemleri ayrı tutulur (yazı tanıma gri okur; renk yalnız stil içindir).
-            val chroma = frame.chroma?.let { planes ->
+            val chroma = frame.chroma?.takeUnless { lumaOnly }?.let { planes ->
                 val cw = width / 2
                 val ch = height / 2
                 val result = reuse?.chroma?.takeIf { it.size == 2 * cw * ch } ?: ByteArray(2 * cw * ch)
@@ -116,16 +117,24 @@ class SubtitleReader(language: String = "en") : AutoCloseable {
                 }
             }
             return RegionPixels(out, width, height, signature, chroma, left, top,
-                frame.captureNanos + System.nanoTime() - started)
+                frame.captureNanos + System.nanoTime() - started, frame.captureNanos)
         }
     }
 
     /** Bölgeyi okur (bloklar; okuma iş parçacığında çağrılır). Satır kutuları bölgeye oranladır. */
-    fun read(pixels: RegionPixels): Reading {
+    fun read(pixels: RegionPixels, timing: ((String, Long) -> Unit)? = null): Reading {
         readCount.incrementAndGet()
         readPixels.addAndGet(pixels.width.toLong() * pixels.height)
+        val inputAt = System.nanoTime()
         val input = InputImage.fromByteArray(pixels.nv21, pixels.width, pixels.height, 0, InputImage.IMAGE_FORMAT_NV21)
-        val text = Tasks.await(recognizer.process(input), 5, TimeUnit.SECONDS)
+        val recognizeAt = System.nanoTime()
+        timing?.invoke("ocr_input", (recognizeAt - inputAt) / 1_000_000)
+        val text = try {
+            Tasks.await(recognizer.process(input), 5, TimeUnit.SECONDS)
+        } finally {
+            timing?.invoke("ocr_recognizer", (System.nanoTime() - recognizeAt) / 1_000_000)
+        }
+        val mapAt = System.nanoTime()
         val lines = mutableListOf<TextLine>()
         for (block in text.textBlocks) {
             for (line in block.lines) {
@@ -149,7 +158,9 @@ class SubtitleReader(language: String = "en") : AutoCloseable {
             }
         }
         // Yukarıdan aşağı (ML Kit blok sırası her zaman öyle değil).
-        return Reading(lines.sortedBy { it.box?.top ?: 0.0 })
+        return Reading(lines.sortedBy { it.box?.top ?: 0.0 }).also {
+            timing?.invoke("ocr_map", (System.nanoTime() - mapAt) / 1_000_000)
+        }
     }
 
     override fun close() = recognizer.close()

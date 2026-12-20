@@ -41,6 +41,11 @@ object LiveDubbingPolicy {
         return requiredSpeed(cadenceMs, remainingMs, queuedMs).coerceIn(base, ceiling)
     }
 
+    // With verified ready WAVs, two observed arrival gaps are enough to react to an
+    // early burst. One interval is still too little evidence; long pauses reset it.
+    internal fun readyCadence(intervals: List<Long>): Long? =
+        intervals.takeIf { it.size >= 2 }?.sorted()?.let { it[it.size / 2] }
+
     internal fun requiredSpeed(cadenceMs: Long, remainingMs: Long, queuedMs: Long): Float {
         val safeWindow = (cadenceMs - (queuedMs - cadenceMs).coerceAtLeast(0L) / 4)
             .coerceAtLeast(cadenceMs / 2).coerceAtLeast(1)

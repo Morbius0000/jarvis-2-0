@@ -118,7 +118,7 @@ class TranslationService : Service() {
             val service = current?.takeIf { it.youtube } ?: return
             synchronized(service.youtubeDispatch) {
                 service.region = service.youtubeCrops.save(crop, portrait ?: service.youtubeCrops.isPortrait)
-                service.flushYoutube()
+                service.flushYoutube("geometry")
             }
         }
 
@@ -566,14 +566,14 @@ class TranslationService : Service() {
     private val readyPlayback by lazy {
         ReadyPlayback(Services.readyPacks, { Services.dubber }, { Services.dubberIfCreated?.stop() },
             shown = { pack, hit, capturedAt ->
-                if (!destroyed) readyDiagnostics.count("queued")
                 if (youtube && !destroyed) LiveState.update { it.copy(youtubeReadyQueued = it.youtubeReadyQueued + 1) }
                 showReadyCue(pack, hit, capturedAt)
             },
             translated = { line -> server?.sendSubtitle(line.turkish, SubtitlePipeline.readingTime(line.turkish)) },
             shownText = ::showReadyCue,
-            played = { if (!destroyed) readyDiagnostics.count("completed"); if(youtube && !destroyed) LiveState.update { it.copy(youtubeReadyPlayed = it.youtubeReadyPlayed + 1) } },
-            failed = { reason -> if (!destroyed) readyDiagnostics.count("failure_$reason"); if(youtube && !destroyed) LiveState.update { it.copy(youtubeReadyFailure = reason) } },
+            stopWithReason = { reason -> Services.dubberIfCreated?.stop(reason) },
+            played = { if(youtube && !destroyed) LiveState.update { it.copy(youtubeReadyPlayed = it.youtubeReadyPlayed + 1) } },
+            failed = { reason -> if (!destroyed && reason in setOf("queue", "stale")) readyDiagnostics.count("failure_$reason"); if(youtube && !destroyed) LiveState.update { it.copy(youtubeReadyFailure = reason) } },
             diagnosed = { outcome ->
                 if (!destroyed) when (outcome) {
                     is com.couchsubs.mobile.core.ReadyResolution.Hit -> readyDiagnostics.count("hit")
@@ -617,14 +617,14 @@ class TranslationService : Service() {
         return active
     }
 
-    private fun resetReadyPlayback(keepVisible: Boolean = false) = synchronized(youtubeDispatch) {
-        if (readyMode()) readyPlayback.session.interrupt(keepVisible)
+    private fun resetReadyPlayback(keepVisible: Boolean = false, reason: String = "context") = synchronized(youtubeDispatch) {
+        if (readyMode()) readyPlayback.interrupt(keepVisible, reason)
     }
 
-    private fun flushYoutube(): Unit = synchronized(youtubeDispatch) {
+    private fun flushYoutube(reason: String = "seek_or_player"): Unit = synchronized(youtubeDispatch) {
         youtubeEpoch++
         youtubeSubtitles.interrupt()
-        resetReadyPlayback(keepVisible = true)
+        resetReadyPlayback(keepVisible = true, reason = reason)
         rapidFrames.clear()
         pipeline?.reset()
         Services.dubberIfCreated?.stop()
@@ -644,7 +644,7 @@ class TranslationService : Service() {
         if (youtubePaused == paused) return
         youtubePaused = paused
         (session as? YoutubeFrameSource)?.setPaused(paused)
-        if (paused) flushYoutube()
+        if (paused) flushYoutube("pause")
         LiveState.update { it.copy(youtubePaused = paused) }
         startInForeground(update = true)
     }
@@ -667,6 +667,8 @@ class TranslationService : Service() {
             a.nv21.contentEquals(b.nv21)
     }
     private var lastRead = 0L
+    private var lastReadyReadAt: Long? = null
+    @Volatile private var readyWorkerFinishedAt: Long? = null
     /** Isı basamağı (SessionHealth.thermalLevel; 0 normal … 3 kritik); okuma sıklığı buna göre ([ReadPace]). */
     @Volatile private var thermal = 0
     /** Son günlüğe yazılan ısı basamağı ([ReadPace.thermalLine]); -1 henüz yazılmadı. */
@@ -980,7 +982,7 @@ class TranslationService : Service() {
                     onGeometry = { width, height ->
                         synchronized(youtubeDispatch) {
                             region = youtubeCrops.geometry(width, height)
-                            flushYoutube()
+                            flushYoutube("geometry")
                         }
                     },
                     onStatus = { status ->
@@ -1007,7 +1009,7 @@ class TranslationService : Service() {
                         if (!destroyed) LiveState.update { it.copy(youtubeProjectionReady = true) }
                     },
                     onEnded = { failure ->
-                        flushYoutube()
+                        flushYoutube("session")
                         if (!destroyed) {
                             val message = when (failure) {
                                 YoutubeFrameSource.Failure.REVOKED -> R.string.youtube_ended
@@ -1508,7 +1510,8 @@ class TranslationService : Service() {
         }
 
         val onFrame: (com.couchsubs.mobile.remoteplay.VideoFrame) -> Unit = onFrame@{ frame ->
-            val captureClock = frame.observedAt ?: com.couchsubs.mobile.core.monotonicClock()
+            val callbackAt = com.couchsubs.mobile.core.monotonicClock()
+            val captureClock = frame.observedAt ?: callbackAt
             val now = System.currentTimeMillis()
             val captureEpoch = youtubeEpoch
             val packMode = readyMode()
@@ -1569,18 +1572,24 @@ class TranslationService : Service() {
             val recall = (packMode || settings.dubbingEnabled && settings.professionalDubbing &&
                 settings.rapidDialogueCapture && !demo && !playsGta6) && !detector.menu &&
                 !fullScreenArea && thermal < 2
-            val due = com.couchsubs.mobile.core.ReadPace.waitMs(now, lastRead.takeIf { it > 0 }, thermal,
-                live = packMode || settings.dubbingEnabled && settings.fastSubtitleDetection &&
+            val readyLast = lastReadyReadAt
+            if (!packMode) lastReadyReadAt = null
+            val readyInterval = com.couchsubs.mobile.core.ReadPace.waitMs(0L, 0L, thermal, live = true, rapid = recall)
+            val due = if (packMode) {
+                readyLast == null || callbackAt - readyLast >= readyInterval
+            } else com.couchsubs.mobile.core.ReadPace.waitMs(now, lastRead.takeIf { it > 0 }, thermal,
+                live = settings.dubbingEnabled && settings.fastSubtitleDetection &&
                     ((settings.nativeTurkishDubbing && settings.extraDubbingOcrVerification) ||
                         (settings.professionalDubbing && (settings.smartSubtitleOcr || settings.rapidDialogueCapture) && !demo)),
-                rapid = recall && (packMode || settings.fastSubtitleDetection)) == 0L
+                rapid = recall && settings.fastSubtitleDetection) == 0L
             val recallKey = listOf(sourceGeneration, captureEpoch, area, frame.width, frame.height, reader, settings.sourceLanguage)
             fun offerRapidFrame() {
                 val offered = rapidFrames.offer(recallKey, captureClock) {
                     // Cap memory before allocation; copy only ROI (decoder reuses its buffer).
                     SubtitleReader.copyRegion(frame, area,
-                        maxPixels = com.couchsubs.mobile.core.SubtitleFrameIdentity.MAX_PIXELS)
+                        maxPixels = com.couchsubs.mobile.core.SubtitleFrameIdentity.MAX_PIXELS, lumaOnly = packMode)
                 }
+                if (packMode && offered.dropped > 0) readyDiagnostics.count("buffer_discarded", offered.dropped)
                 Services.dubber.liveStats.bufferOffer(offered.stored, offered.dropped)
             }
             if (!recall) rapidFrames.clear()
@@ -1656,11 +1665,25 @@ class TranslationService : Service() {
                         if (index < limit) buffer.get(index).toInt() and 0xFF else 0
                     }
                 } else null
-                val buffered = if (recall) rapidFrames.take(recallKey, captureClock) else null
-                if (buffered != null) Services.dubber.liveStats.bufferTake(buffered.sample != null, buffered.dropped)
+                val buffered = if (recall) rapidFrames.take(recallKey, captureClock,
+                    maxWaitMs = if (packMode) 120L else 250L) else null
+                if (buffered != null) {
+                    if (packMode && buffered.dropped > 0) readyDiagnostics.count("buffer_discarded", buffered.dropped)
+                    Services.dubber.liveStats.bufferTake(buffered.sample != null, buffered.dropped)
+                }
                 val sample = buffered?.sample
                 if (sample != null) offerRapidFrame()
-                (sample?.value ?: SubtitleReader.copyRegion(frame, area))?.let { pixels ->
+                (sample?.value ?: SubtitleReader.copyRegion(frame, area, lumaOnly = packMode))?.let { pixels ->
+                    val trace = if (packMode) readyDiagnostics.frame(sample?.capturedAt ?: capturedAt) else null
+                    if (trace != null) {
+                        val nextEligible = maxOf(readyLast?.plus(readyInterval) ?: callbackAt, readyWorkerFinishedAt ?: callbackAt)
+                        trace.stage("frame_wait", callbackAt - nextEligible)
+                        trace.stage("buffer_age", callbackAt - (sample?.lastSeenAt ?: capturedAt))
+                        trace.stage("buffer_first_seen_age", callbackAt - trace.firstSeenAt)
+                        trace.stage("source_capture", pixels.sourceCaptureNanos / 1_000_000)
+                        trace.stage("roi_copy", (pixels.captureNanos - pixels.sourceCaptureNanos) / 1_000_000)
+                        lastReadyReadAt = callbackAt
+                    }
                     lastRead = now
                     reading.set(true)
                     val frameGeneration = sourceGeneration
@@ -1669,11 +1692,16 @@ class TranslationService : Service() {
                         readyPlayback.session.epoch
                     }
                     try {
+                        val submittedAt = com.couchsubs.mobile.core.monotonicClock()
                         ocr.execute {
+                            trace?.stage("ocr_executor", com.couchsubs.mobile.core.monotonicClock() - submittedAt)
                             if (frameGeneration != sourceGeneration || area != region || destroyed ||
                                 (youtube && (youtubePaused || youtubeUiVisible || captureEpoch != youtubeEpoch))) {
+                                if (trace != null) readyWorkerFinishedAt = com.couchsubs.mobile.core.monotonicClock()
                                 reading.set(false)
-                            } else read(pixels, area, sample?.capturedAt ?: capturedAt, phone, unconfirmed, cards, captureEpoch, frameGeneration, readyEpoch)
+                            } else read(pixels, area,
+                                (if (packMode) sample?.lastSeenAt else sample?.capturedAt) ?: capturedAt,
+                                phone, unconfirmed, cards, captureEpoch, frameGeneration, readyEpoch, trace)
                         }
                         if (youtube) youtubeOcrSubmitted.incrementAndGet()
                     } catch (_: java.util.concurrent.RejectedExecutionException) {
@@ -1732,7 +1760,7 @@ class TranslationService : Service() {
                 resetScreenText()
             }
             // Bağlantı koptuysa (görüntü bekçisi dahil) TV'de eski altyazı kalmasın (iPhone, Mac ve Windows'taki gibi).
-            if (state is SessionState.Disconnected || (wasStreaming && !streaming)) resetReadyPlayback()
+            if (state is SessionState.Disconnected || (wasStreaming && !streaming)) resetReadyPlayback(reason = "stream")
             if (state is SessionState.Disconnected) {
                 pipeline?.reset()
                 server?.clear()
@@ -2289,7 +2317,9 @@ class TranslationService : Service() {
 
     private fun read(pixels: RegionPixels, area: CropRegion, capturedAt: Long,
                      phone: com.couchsubs.mobile.core.ScreenPhoneCard.Handset?, unconfirmed: Boolean,
-                     cards: com.couchsubs.mobile.core.GrayFrame?, captureEpoch: Int, frameGeneration: Int, readyEpoch: Long) {
+                     cards: com.couchsubs.mobile.core.GrayFrame?, captureEpoch: Int, frameGeneration: Int, readyEpoch: Long,
+                     trace: com.couchsubs.mobile.core.ReadyFrameProbe?) {
+        val workAt = com.couchsubs.mobile.core.monotonicClock()
         try {
             // Bölge değişmediyse (aynı altyazı duruyor) yeniden okunmaz; son okuma hattı yine besler (kararlılık ve
             // silme saate bağlıdır, Windows'taki ReadScheduler gibi). Aynı okuma en çok 20 kare (hızlı okumada 2) kullanılır.
@@ -2319,9 +2349,10 @@ class TranslationService : Service() {
             reusedReads = if (reused) reusedReads + 1 else 0
             if (!reused) readStartedAt = started
             val ocrStarted = com.couchsubs.mobile.core.monotonicClock()
+            trace?.stage("ocr_prepare", ocrStarted - workAt)
             val result = if (reused) lastReading else {
                 if (youtube) youtubeOcrRead.incrementAndGet()
-                activeReader.read(pixels)
+                activeReader.read(pixels, trace?.let { it::stage })
             }
             val freshOcrMs = if (reused) null else (com.couchsubs.mobile.core.monotonicClock() - ocrStarted).toInt()
             val ocrMs = freshOcrMs ?: lastOcrMs
@@ -2348,7 +2379,9 @@ class TranslationService : Service() {
             if (!reused && result.lines.isNotEmpty() && settings.dubbingEnabled && settings.professionalDubbing) {
                 Services.dubber.liveStats.frame()
             }
+            val beforeDispatch = com.couchsubs.mobile.core.monotonicClock()
             val routedToPack = synchronized(youtubeDispatch) {
+                trace?.stage("dispatch_wait", com.couchsubs.mobile.core.monotonicClock() - beforeDispatch)
                 val active = syncReadySelection()
                 if (destroyed || frameGeneration != sourceGeneration || readyEpoch != readyPlayback.session.epoch ||
                     (youtube && (youtubePaused || youtubeUiVisible || captureEpoch != youtubeEpoch))) return
@@ -2359,7 +2392,11 @@ class TranslationService : Service() {
                 }
                 if (youtube && !reused) LiveState.update { it.copy(youtubeReadyOcr =
                     result.lines.joinToString(" / ") { line -> line.text }.take(240)) }
-                if (youtube && !admitsYoutubeSubtitles(result, capturedAt)) return
+                val filterAt = com.couchsubs.mobile.core.monotonicClock()
+                if (youtube && !admitsYoutubeSubtitles(result, capturedAt)) {
+                    trace?.stage("caption_filter", com.couchsubs.mobile.core.monotonicClock() - filterAt)
+                    return
+                }
                 if (active && settings.sourceLanguage == "en") {
                     if (detector.menu || unconfirmed || phone != null || cards != null) {
                         resetReadyPlayback(keepVisible = true)
@@ -2371,7 +2408,8 @@ class TranslationService : Service() {
                             readyDiagnostics.count("region_filtered")
                         if (youtube && !reused && result.lines.isNotEmpty() && reading.lines.isEmpty())
                             LiveState.update { it.copy(youtubeReadyFiltered = it.youtubeReadyFiltered + 1) }
-                        readyPlayback.session.observe(reading, capturedAt, fresh = !reused, youtube = youtube)
+                        trace?.stage("caption_filter", com.couchsubs.mobile.core.monotonicClock() - filterAt)
+                        readyPlayback.session.observe(reading, capturedAt, fresh = !reused, youtube = youtube, trace = trace)
                     }
                 }
                 active
@@ -2408,6 +2446,7 @@ class TranslationService : Service() {
                 }
             } else process(dialogueReading)
         } catch (error: java.util.concurrent.TimeoutException) {
+            if (trace != null) readyDiagnostics.count("ocr_timeout")
             inkReuse.reset()
             reusedReads = DEFAULT_MAX_REUSE
             pipeline?.noteReadFailure(error)
@@ -2420,12 +2459,14 @@ class TranslationService : Service() {
                 runCatching { stuck.close() }
             }
         } catch (error: Exception) {
+            if (trace != null) readyDiagnostics.count("ocr_error")
             inkReuse.reset()
             reusedReads = DEFAULT_MAX_REUSE
             Log.w(TAG, "OCR", error)
             pipeline?.noteReadFailure(error)
         } finally {
             readStartedAt = 0L
+            if (trace != null) readyWorkerFinishedAt = com.couchsubs.mobile.core.monotonicClock()
             reading.set(false)
         }
     }

@@ -3,6 +3,7 @@ package com.couchsubs.mobile.service
 
 import android.util.Log
 import com.couchsubs.mobile.core.ReadyDiagnostics
+import com.couchsubs.mobile.core.ReadyFrameProbe
 import com.couchsubs.mobile.core.ReadyDubbingPack
 import com.couchsubs.mobile.core.ReadyDubbingSession
 import com.couchsubs.mobile.core.ReadyPcmCache
@@ -25,6 +26,7 @@ internal class ReadyPlayback(
     private val played: (ReadyResolution.Hit) -> Unit = {},
     private val failed: (String) -> Unit = {},
     diagnosed: (ReadyResolution) -> Unit = {},
+    private val stopWithReason: (String) -> Unit = { stopSpeech() },
     private val shownText: (ReadyDubbingPack, ReadyResolution.Hit, Long) -> Unit = { _, _, _ -> },
 ) {
     private val cache = ReadyPcmCache()
@@ -36,7 +38,18 @@ internal class ReadyPlayback(
     @Volatile private var selection = ReadyPackStore.Selection(null)
     @Volatile private var packVoices = emptyMap<String, String>()
     @Volatile var translator: TextTranslator? = null
-    val session = ReadyDubbingSession(::cancel, ::admit, { _, _, _ -> false }, diagnosed, ::fallback)
+    private var cancellationReason = "context"
+    val session = ReadyDubbingSession(::cancel, { _, _, _, _ -> false }, { _, _, _ -> false },
+        diagnosed, ::fallback, ::admit)
+
+    private inline fun withReason(reason: String, action: () -> Unit) {
+        val previous = cancellationReason
+        cancellationReason = reason
+        try { action() } finally { cancellationReason = previous }
+    }
+
+    fun interrupt(keepVisible: Boolean = false, reason: String = "context") =
+        withReason(reason) { session.interrupt(keepVisible) }
 
     fun refresh(next: ReadyPackStore.Selection): Boolean {
         if (selection == next) return false
@@ -48,8 +61,10 @@ internal class ReadyPlayback(
         selection = next
         next.pack?.let { ReadyDiagnostics.pack(it.cues.size, it.assets.values.map { asset -> asset.sha }.distinct().size) }
         val before = session.epoch
-        session.select(next.pack, next.hybrid, next.index)
-        if (session.epoch == before) session.interrupt()
+        withReason("selection") {
+            session.select(next.pack, next.hybrid, next.index)
+            if (session.epoch == before) session.interrupt()
+        }
         return true
     }
 
@@ -58,10 +73,11 @@ internal class ReadyPlayback(
         cache.activate(session.epoch, selection.pack?.id)
         warm.queue.clear()
         translations.queue.clear()
-        stopSpeech()
+        stopWithReason(cancellationReason)
     }
 
-    private fun admit(pack: ReadyDubbingPack, hit: ReadyResolution.Hit, epoch: Long, capturedAt: Long): Boolean {
+    private fun admit(pack: ReadyDubbingPack, hit: ReadyResolution.Hit, epoch: Long, capturedAt: Long,
+                      frame: ReadyFrameProbe?, firstAt: Long, verificationMs: Long, matchMs: Long): Boolean {
         val token = ticket
         val expected = selection
         fun current() = ticket === token && store.state.value.selection == expected
@@ -76,6 +92,9 @@ internal class ReadyPlayback(
             }
             return true // Text is a terminal local match; it can never fall through to translation.
         }
+        val trace = ReadyDiagnostics.audio(hit.cue.id, hit.cue.order, firstAt, frame)
+        ReadyDiagnostics.stage(trace, "verification_wait", verificationMs)
+        ReadyDiagnostics.stage(trace, "match", matchMs, aggregate = false)
         val asset = pack.assets.getValue(hit.cue.render)
         val phone = dubber()
         // Copy a warm hit for the immediately upcoming line before the next prediction replaces it.
@@ -85,7 +104,7 @@ internal class ReadyPlayback(
             onInvalidMedia = { if(current()) failed("media"); store.mediaFailed(pack) },
             onPlayed = { if(current()) { ReadyDiagnostics.cue("completed", hit.cue.id, hit.cue.order, capturedAt); played(hit) } },
             onPlaybackFailed = { if(current()) failed("playback") },
-            onStale = { if (current()) failed("stale") })
+            onStale = { if (current()) failed("stale") }, trace = trace)
         if (!admitted) {
             if(current()) failed("queue")
             Log.w(TAG, "Ready cue rejected: id=${hit.cue.id} order=${hit.cue.order}")
@@ -124,7 +143,7 @@ internal class ReadyPlayback(
     }
 
     fun close() {
-        session.interrupt()
+        interrupt(reason = "session")
         warm.shutdownNow()
         translations.shutdownNow()
     }
