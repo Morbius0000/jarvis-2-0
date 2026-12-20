@@ -43,8 +43,25 @@ class YoutubeStartupProbeActivity : Activity() {
         startActivityForResult(consent, 13)
     }
 
+    @Volatile var chosenZip: android.net.Uri? = null
+        private set
+
+    fun chooseZip() {
+        chosenZip = null
+        startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "application/zip"
+            putExtra(android.provider.DocumentsContract.EXTRA_INITIAL_URI,
+                android.net.Uri.parse("content://com.android.providers.downloads.documents/root/downloads"))
+        }, 14)
+    }
+
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == 14) {
+            if (resultCode == RESULT_OK) chosenZip = data?.data
+            return
+        }
         if (requestCode != 13) return
         if (resultCode != RESULT_OK || data == null) {
             result = "denied"

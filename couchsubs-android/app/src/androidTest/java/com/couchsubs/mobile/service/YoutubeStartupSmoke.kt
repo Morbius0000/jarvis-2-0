@@ -14,12 +14,19 @@ import android.view.accessibility.AccessibilityNodeInfo
 
 /** A real Android 14 system consent dialog, foreground service, virtual display and ImageReader. */
 class YoutubeStartupSmoke : Instrumentation() {
+    private var testReadyDubbing = false
+
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
+        testReadyDubbing = arguments?.getString("scenario") == "ready-dubbing"
         start()
     }
 
     override fun onStart() {
+        if (testReadyDubbing) {
+            ReadyDubbingAndroidSmoke(this).run()
+            return
+        }
         var screen: YoutubeStartupProbeActivity? = null
         val outcome = runCatching {
             check(Build.VERSION.SDK_INT == 34)

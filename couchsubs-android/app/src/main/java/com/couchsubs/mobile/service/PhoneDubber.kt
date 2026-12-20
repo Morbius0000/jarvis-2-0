@@ -120,8 +120,8 @@ class PhoneDubber(context: Context, provider: ProfessionalVoiceProvider? = null)
                 override fun onStart(utteranceId: String?) {}
                 override fun onDone(utteranceId: String?) { utteranceId?.let { done.remove(it)?.countDown() } }
                 @Deprecated("Deprecated in Java")
-                override fun onError(utteranceId: String?, errorCode: Int) { utteranceId?.let { done.remove(it)?.countDown() } }
                 override fun onError(utteranceId: String?) { utteranceId?.let { done.remove(it)?.countDown() } }
+                override fun onError(utteranceId: String?, errorCode: Int) { utteranceId?.let { done.remove(it)?.countDown() } }
                 override fun onStop(utteranceId: String?, interrupted: Boolean) { utteranceId?.let { done.remove(it)?.countDown() } }
             })
         }
@@ -222,7 +222,7 @@ class PhoneDubber(context: Context, provider: ProfessionalVoiceProvider? = null)
         }
     }
 
-    internal fun speakHybrid(line: SpokenLine, capturedAt: Long, version: Long) = synchronized(admissionLock) {
+    internal fun speakHybrid(line: SpokenLine, capturedAt: Long, version: Long): Unit = synchronized(admissionLock) {
         if (readyVersion.get() != version) return@synchronized
         val number = generation.get()
         if (Services.settings.professionalDubbing) {
