@@ -30,6 +30,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.Switch
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -279,5 +280,81 @@ private fun CountRow(label: String, count: Int) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(label, Modifier.weight(1f), style = Tokens.Type.body, color = Tokens.Color.secondary)
         Text(java.text.NumberFormat.getIntegerInstance().format(count), style = Tokens.Type.body, color = Tokens.Color.text)
+    }
+}
+
+
+/** Import through SAF, then explicitly select the installed pack for screen sharing. */
+@Composable
+internal fun ReadyDubbingPacksSection() {
+    val store = Services.readyPacks
+    val state by store.state.collectAsState()
+    val scope = rememberCoroutineScope()
+    var busy by remember { mutableStateOf(false) }
+    var result by remember { mutableStateOf<Int?>(null) }
+    fun run(success: Int?, failure: Int, operation: () -> Unit) {
+        if (busy) return
+        busy = true
+        result = null
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) { operation() }
+                result = success
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                result = failure
+            } finally {
+                busy = false
+            }
+        }
+    }
+    val chooser = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) run(R.string.ready_imported, R.string.ready_import_failed) { store.import(uri) }
+    }
+    Tile(Modifier.fillMaxWidth()) {
+        Text(stringResource(R.string.ready_packs), style = Tokens.Type.headline, color = Tokens.Color.text)
+        Text(stringResource(R.string.ready_description), style = Tokens.Type.body, color = Tokens.Color.secondary)
+        TextButton(enabled = !busy, onClick = {
+            chooser.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream"))
+        }) { Text(stringResource(R.string.ready_import)) }
+        if (busy) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+        result?.let { NoteTile(stringResource(it)) }
+        if (state.selection.invalid) {
+            NoteTile(stringResource(R.string.ready_invalid))
+        } else if (state.selection.id != null && state.selection.pack == null) {
+            Text(stringResource(R.string.ready_verifying), style = Tokens.Type.caption, color = Tokens.Color.secondary)
+        }
+        for ((id, title) in state.installed.entries.sortedBy { it.value }) {
+            val active = state.selection.id == id && state.selection.pack != null
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(title, Modifier.weight(1f), style = Tokens.Type.body, color = Tokens.Color.text)
+                if (active) Text(stringResource(R.string.ready_active), color = Tokens.Color.secondary)
+                else TextButton(enabled = !busy, onClick = {
+                    run(null, R.string.ready_open_failed) { store.select(id) }
+                }) { Text(stringResource(R.string.ready_activate)) }
+            }
+        }
+        if (state.selection.pack != null) {
+            val hybrid = state.selection.hybrid
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(Modifier.weight(1f)) {
+                    Text(stringResource(if (hybrid) R.string.ready_hybrid else R.string.ready_only),
+                        style = Tokens.Type.body, color = Tokens.Color.text)
+                    Text(stringResource(R.string.ready_hybrid_note), style = Tokens.Type.caption,
+                        color = Tokens.Color.secondary)
+                }
+                Switch(checked = hybrid, enabled = !busy, onCheckedChange = { enabled ->
+                    run(null, R.string.ready_open_failed) { store.setHybrid(enabled) }
+                })
+            }
+        }
+        if (state.selection.id != null) {
+            TextButton(enabled = !busy, onClick = {
+                run(null, R.string.ready_open_failed) { store.select(null) }
+            }) { Text(stringResource(R.string.ready_disable)) }
+        }
     }
 }

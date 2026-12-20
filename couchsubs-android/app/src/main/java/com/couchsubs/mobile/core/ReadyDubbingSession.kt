@@ -1,0 +1,213 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+package com.couchsubs.mobile.core
+
+/**
+ * Owns visible turns and the observed anchor. The caller serializes OCR, selection changes and
+ * interruptions, and validates the epoch again at playback. Pack order is never a capture timestamp.
+ */
+internal class ReadyDubbingSession(
+    private val cancelPlayback: () -> Unit,
+    private val admit: (ReadyDubbingPack, ReadyResolution.Hit, Long, Long) -> Boolean,
+    private val fallback: (SpokenLine, Long, Long) -> Boolean,
+) {
+    private data class Turn(val text: String, val speaker: String?, val confidence: Float) {
+        val key = ReadyDubbingResolver.normalize(text)
+    }
+
+    private class Appearance(val number: Long, val slot: Int, val key: String, var speaker: String?) {
+        fun matches(turn: Turn): Boolean = key == turn.key &&
+            (speaker == null || turn.speaker == null ||
+                ReadyDubbingResolver.normalize(speaker.orEmpty()) == ReadyDubbingResolver.normalize(turn.speaker))
+        var terminal = false
+        var observations = 0
+    }
+
+    var epoch = 0L
+        private set
+    private var pack: ReadyDubbingPack? = null
+    private var hybrid = false
+    private var resolver: ReadyDubbingResolver? = null
+    private var byText = emptyMap<String, List<ReadyCue>>()
+    private var sceneStarts = emptyMap<String, Int>()
+    private var speakers = emptyMap<String, String>()
+    private var anchor: ReadyCue? = null
+    private var appearance = 0L
+    private var visible = emptyList<Appearance>()
+    private var blanks = 0
+    private var disappeared = false
+    private var lastSeen = Long.MIN_VALUE
+
+    fun select(next: ReadyDubbingPack?, allowHybrid: Boolean) {
+        if (pack === next && hybrid == allowHybrid) return
+        pack = next
+        hybrid = allowHybrid
+        resolver = next?.let { ReadyDubbingResolver(it.cues) }
+        byText = next?.cues.orEmpty().groupBy { ReadyDubbingResolver.normalize(it.english) }
+        sceneStarts = next?.cues.orEmpty().groupBy { it.scene }.mapValues { (_, cues) -> cues.minOf { it.order } }
+        val names = next?.cues.orEmpty().map { it.character }.distinct()
+        speakers = names.associateBy(ReadyDubbingResolver::normalize) +
+            names.groupBy { ReadyDubbingResolver.normalize(it).substringBefore(' ') }
+                .mapNotNull { (name, full) -> full.singleOrNull()?.let { name to it } }.toMap()
+        interrupt()
+    }
+
+    fun interrupt(keepVisible: Boolean = false) {
+        advance()
+        if (keepVisible) visible.forEach { it.terminal = true }
+        else visible = emptyList()
+        lastSeen = Long.MIN_VALUE
+        blanks = 0
+        disappeared = false
+    }
+
+    private fun advance() {
+        epoch++
+        resolver?.activate(epoch)
+        anchor = null
+        cancelPlayback()
+    }
+
+    fun matches(reading: Reading): Boolean = turns(reading).any { it.key in byText }
+
+    fun observe(reading: Reading, capturedAt: Long, fresh: Boolean) {
+        val current = pack ?: return
+        val matcher = resolver ?: return
+        if (capturedAt < lastSeen) return
+        lastSeen = capturedAt
+        val turns = turns(reading)
+        if (turns.isEmpty()) {
+            if (fresh && reading.lines.isEmpty() && ++blanks == 2) {
+                visible = emptyList()
+                disappeared = true
+            }
+            return
+        }
+        blanks = 0
+        val keys = turns.map { it.key }
+        val previousKeys = visible.map { it.key }
+        // A truncated OCR block retains its slots. When the old suffix scrolls upward, only
+        // the appended turns obtain new slots. A blank must be observed on two fresh reads.
+        fun matches(first: List<Appearance>, second: List<Turn>) =
+            first.zip(second).all { (event, turn) -> event.matches(turn) }
+        val retainedAt = visible.windowed(turns.size).indexOfFirst { matches(it, turns) }
+        val active = if (retainedAt >= 0) {
+            visible.subList(retainedAt, retainedAt + keys.size)
+        } else {
+            // A one-frame OCR revision must not erase an already played visible turn.
+            if (keys.none(byText::containsKey) && keys.size == 1 &&
+                previousKeys.any { near(it, keys.single()) }) return
+            val shared = (minOf(keys.size, previousKeys.size) downTo 1).firstOrNull {
+                matches(visible.takeLast(it), turns.take(it))
+            } ?: 0
+            val number = ++appearance
+            (visible.takeLast(shared) + turns.drop(shared).mapIndexed { index, turn ->
+                Appearance(number, index, turn.key, turn.speaker)
+            }).also { visible = it }
+        }
+        for ((index, turn) in turns.withIndex()) {
+            val event = active[index]
+            if (event.terminal) continue
+            if (turn.speaker != null) event.speaker = turn.speaker
+            if (fresh) event.observations++
+            val exact = byText[turn.key].orEmpty()
+            val candidate = exact.singleOrNull()
+            val previous = anchor
+            val scene = exact.map { it.scene }.distinct().singleOrNull() ?: previous?.scene
+            if (scene == null) continue
+            if (turn.speaker != null && speakers[ReadyDubbingResolver.normalize(turn.speaker)] == null) continue
+            val speaker = turn.speaker?.let { speakers[ReadyDubbingResolver.normalize(it)] }
+            if (speaker != null && exact.isNotEmpty() && exact.none { it.character == speaker }) continue
+
+            val backward = candidate != null && previous != null && scene == previous.scene && candidate.order < previous.order
+            if (backward && event.observations < 2) continue
+            val crossesScene = previous != null && scene != previous.scene
+            val atSceneStart = exact.isNotEmpty() && exact.minOf { it.order } == sceneStarts[scene]
+            val sharedOpening = atSceneStart && exact.size == 2 && exact.map { it.render }.distinct().size == 1 &&
+                exact.maxOf { it.order } - exact.minOf { it.order } == 1
+            if (crossesScene && candidate == null && !sharedOpening) continue
+            if (crossesScene || backward) advance()
+
+            val observedAnchor = anchor?.takeUnless { disappeared && candidate?.id == it.id }?.id
+            val resolution = matcher.resolve(turn.text, epoch, event.number, scene, speaker,
+                observedAnchor ?: "scene-start".takeIf { atSceneStart }, turn = event.slot)
+            when (resolution) {
+                is ReadyResolution.Hit -> {
+                    if (admit(current, resolution, epoch, capturedAt)) {
+                        check(matcher.commit(epoch, event.number, event.slot))
+                        anchor = resolution.cue
+                        disappeared = false
+                    }
+                    event.terminal = true
+                }
+                ReadyResolution.Miss -> {
+                    // The known scene, independent OCR observations and an explicit speaker label
+                    // are all required before a single independently parsed turn can leave the device.
+                    if (turns.size == 1 && speaker != null && anchor != null && turn.confidence >= .85f &&
+                        event.observations >= 2 && turn.key.count { it == ' ' } >= 3 &&
+                        resolution.allowsLiveFallback(hybrid) && byText.keys.none { near(it, turn.key) }) {
+                        if (fallback(SpokenLine(turn.text, "", speaker), epoch, capturedAt)) {
+                            check(matcher.commit(epoch, event.number, event.slot))
+                        }
+                        event.terminal = true
+                    }
+                }
+                ReadyResolution.AlreadyPlayed -> event.terminal = true
+                ReadyResolution.Ambiguous -> Unit
+            }
+        }
+    }
+
+    private fun turns(reading: Reading): List<Turn> {
+        val rows = reading.lines.flatMap { line ->
+            line.text.lines().flatMap { row ->
+                val parts = SENTENCE_BOUNDARY.split(row.trim())
+                val split = mutableListOf<String>()
+                for (part in parts) {
+                    if (split.isEmpty() || SpeakerPrefix.split(part.trimStart('-', '–', '—', ' ')) != null) split.add(part)
+                    else split[split.lastIndex] += " $part"
+                }
+                split.map { it to (line.confidence ?: 0f) }
+            }
+        }.filter { it.first.isNotEmpty() }
+        if (rows.isEmpty() || rows.size > 32) return emptyList()
+        val result = mutableListOf<Turn>()
+        var nameOnly: String? = null
+        for ((row, confidence) in rows) {
+            val trimmed = row.trimStart('-', '–', '—', ' ')
+            val label = SpeakerPrefix.split(trimmed)
+            val name = SpeakerPrefix.nameOnly(trimmed)
+            if (label != null || nameOnly != null && name == null) {
+                val speaker = label?.name ?: nameOnly
+                val spoken = label?.body ?: trimmed
+                val exact = if (label == null) "$speaker: $spoken" else trimmed
+                result.add(Turn(exact.takeIf { ReadyDubbingResolver.normalize(it) in byText } ?: spoken, speaker, confidence))
+                nameOnly = null
+            } else if (name != null) {
+                nameOnly = name
+            } else if (trimmed != row) {
+                // An unlabeled dash does not verify a speaker in a multi-turn block.
+                return emptyList()
+            } else {
+                val previous = result.removeLastOrNull()
+                result.add(if (previous == null) Turn(row, null, confidence)
+                    else previous.copy(text = "${previous.text} $row", confidence = minOf(previous.confidence, confidence)))
+            }
+        }
+        if (nameOnly != null) return emptyList()
+        return result.filter { it.key.isNotEmpty() }
+    }
+
+    private fun near(first: String, second: String): Boolean {
+        if (first.isBlank() || second.isBlank()) return false
+        if (first.contains(second) || second.contains(first)) return true
+        val (short, long) = if (first.length <= second.length) first to second else second to first
+        if (long.length - short.length > 1) return false
+        val mismatch = short.indices.firstOrNull { short[it] != long[it] } ?: return true
+        return short.regionMatches(mismatch + (if (short.length == long.length) 1 else 0),
+            long, mismatch + 1, short.length - mismatch - (if (short.length == long.length) 1 else 0))
+    }
+
+    private companion object {
+        val SENTENCE_BOUNDARY = Regex("""(?<=[.!?])\s+""")
+    }
+}

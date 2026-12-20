@@ -57,8 +57,8 @@ android {
         testInstrumentationRunner 'com.couchsubs.mobile.service.YoutubeStartupSmoke'
         targetSdk 36
         // JARVIS keeps its own package and version sequence.
-        versionCode((findProperty('couchsubs.versionCode') ?: '15').toString().toInteger())
-        versionName((findProperty('couchsubs.versionName') ?: '2.0.0-alpha.15').toString())
+        versionCode((findProperty('couchsubs.versionCode') ?: '16').toString().toInteger())
+        versionName((findProperty('couchsubs.versionName') ?: '2.0.0-alpha.16').toString())
         ndk { abiFilters(*abis) }
         buildConfigField 'String', 'PACKS_URL', "\"${secret('packs.url', 'https://couchsubs-packs.enmera.workers.dev')}\""
         // Yedek adres: workers.dev'e ulaşamayan ağlar için (DNS/reklam engelleyici/operatör, #583). Aynı Worker.

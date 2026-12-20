@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ready_packs">Hazır Dublaj Paketleri</string>
+    <string name="ready_description">İngilizce altyazılarla eşleşen hazır Türkçe sesler bu telefonda çalar. PS5 veya YouTube için bir ZIP içe aktarın ve paketi etkinleştirin.</string>
+    <string name="ready_import">ZIP içe aktar</string>
+    <string name="ready_imported">Paket kuruldu. Kullanmak için Etkinleştir’e dokunun.</string>
+    <string name="ready_import_failed">ZIP içe aktarılamadı. Paket biçimini ve dosyalarını kontrol edin.</string>
+    <string name="ready_open_failed">Paket ayarlanamadı. Paketi ve depolama alanını kontrol edin.</string>
+    <string name="ready_invalid">Etkin paketin sesleri doğrulanamadı. Başka bir paket seçin veya hazır dublajı kapatın.</string>
+    <string name="ready_verifying">Paket doğrulanıyor…</string>
+    <string name="ready_active">Etkin</string>
+    <string name="ready_activate">Etkinleştir</string>
+    <string name="ready_only">Yalnızca hazır paket</string>
+    <string name="ready_hybrid">Hibrit dublaj</string>
+    <string name="ready_hybrid_note">Hibrit modda doğrulanan paket dışı replikler canlı çevrilebilir ve ücretli seslendirme kullanabilir.</string>
+    <string name="ready_disable">Hazır dublajı kapat</string>
+</resources>

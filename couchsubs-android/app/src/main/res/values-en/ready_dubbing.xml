@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ready_packs">Ready Dubbing Packs</string>
+    <string name="ready_description">Play matching Turkish recordings on this phone. Import and activate a ZIP for PS5 or YouTube with English subtitles.</string>
+    <string name="ready_import">Import ZIP</string>
+    <string name="ready_imported">Pack installed. Tap Activate to start using it.</string>
+    <string name="ready_import_failed">Could not import the ZIP. Check the pack format and its files.</string>
+    <string name="ready_open_failed">Could not update the selection. Check the pack and available storage.</string>
+    <string name="ready_invalid">The active pack’s audio could not be verified. Select another pack or turn off ready dubbing.</string>
+    <string name="ready_verifying">Verifying pack…</string>
+    <string name="ready_active">Active</string>
+    <string name="ready_activate">Activate</string>
+    <string name="ready_only">Ready pack only</string>
+    <string name="ready_hybrid">Hybrid dubbing</string>
+    <string name="ready_hybrid_note">Hybrid mode can translate verified lines outside the pack and may use paid dubbing.</string>
+    <string name="ready_disable">Turn off ready dubbing</string>
+</resources>

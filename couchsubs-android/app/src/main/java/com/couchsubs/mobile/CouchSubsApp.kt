@@ -32,6 +32,8 @@ object Services {
     private const val TAG = "CouchSubsServices"
     lateinit var settings: AppSettings
         private set
+    internal lateinit var readyPacks: com.couchsubs.mobile.service.ReadyPackStore
+        private set
     lateinit var packStore: PackStore
         private set
     /** Paket sunucusu: workers.dev, ulaşılamazsa yedek adres (couchsubs-packs.enmeraapps.com); çalışan adres hatırlanır. */
@@ -115,6 +117,8 @@ object Services {
             }
         }
         settings = AppSettings(app)
+        readyPacks = com.couchsubs.mobile.service.ReadyPackStore(app)
+        scope.launch(Dispatchers.IO) { readyPacks.restore() }
         Backend.init(app)
         // Yakalanmamış Java hatasının yığını files/cokme'ye ("Günlüğü gönder"in çökme bölümü); Crashlytics'e de gider.
         com.couchsubs.mobile.core.CrashSummaries.installJavaCrashLog(crashFolder(app))

@@ -14,6 +14,8 @@ import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import android.util.Log
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.launch
 import com.couchsubs.mobile.BuildConfig
 import com.couchsubs.mobile.R
 import com.couchsubs.mobile.Services
@@ -540,9 +542,44 @@ class TranslationService : Service() {
     private val youtubeOcrRead = java.util.concurrent.atomic.AtomicLong()
     private val youtubeSubtitles = YoutubeSubtitleGate()
 
+    private var readySettingsJob: kotlinx.coroutines.Job? = null
+    private val readyPlayback by lazy {
+        ReadyPlayback(Services.readyPacks, { Services.dubber }, { Services.dubberIfCreated?.stop() },
+            shown = { pack, hit, capturedAt ->
+                val cue = hit.cue
+                detector.noteDialogue()
+                val number = (com.couchsubs.mobile.core.monotonicClock() - capturedAt).toInt().coerceAtLeast(0)
+                server?.sendSubtitle(cue.turkish, SubtitlePipeline.readingTime(cue.turkish))
+                LiveState.shown(com.couchsubs.mobile.core.ShownPair(cue.english, cue.turkish, "paket", pack.id,
+                    totalMs = number, displayOnly = true), pack.title)
+            },
+            translated = { line -> server?.sendSubtitle(line.turkish, SubtitlePipeline.readingTime(line.turkish)) })
+    }
+
+    private fun readyMode() = !demo && Services.readyPacks.state.value.selection.id != null
+
+    private fun syncReadySelection(): Boolean {
+        val active = readyMode()
+        val selection = if (active) Services.readyPacks.state.value.selection else ReadyPackStore.Selection(null)
+        if (readyPlayback.refresh(selection)) {
+            rapidFrames.clear()
+            pipeline?.reset()
+            regionWatcher?.reset()
+            resetScreenText()
+            resetGamePhone()
+            server?.clear()
+        }
+        return active
+    }
+
+    private fun resetReadyPlayback(keepVisible: Boolean = false) = synchronized(youtubeDispatch) {
+        if (readyMode()) readyPlayback.session.interrupt(keepVisible)
+    }
+
     private fun flushYoutube(): Unit = synchronized(youtubeDispatch) {
         youtubeEpoch++
         youtubeSubtitles.interrupt()
+        resetReadyPlayback(keepVisible = true)
         rapidFrames.clear()
         pipeline?.reset()
         Services.dubberIfCreated?.stop()
@@ -1081,6 +1118,14 @@ class TranslationService : Service() {
             else TranslationCache.shared(File(filesDir, "Translations"), MlKitTranslator.ENGINE_ID, settings.sourceLanguage),
             if (english) glossary else Glossary.Empty, settings.sourceLanguage).also { freeTranslator = it }
         val translator = engineTranslator(free)
+        readyPlayback.translator = translator
+        readySettingsJob = Services.scope.launch {
+            Services.readyPacks.state.collect {
+                synchronized(youtubeDispatch) {
+                    if (!destroyed) syncReadySelection()
+                }
+            }
+        }
         val subtitleServer = SubtitleServer(instanceId = installationId(this), key = settings.subtitleAccessKey, obsOverlay = assets.open("obs-overlay.html").bufferedReader().use { it.readText() },
             secondScreenPage = assets.open("second-screen.html").bufferedReader().use { it.readText() }).also { server = it }
         subtitleServer.pairing.setSession(true)
@@ -1211,7 +1256,7 @@ class TranslationService : Service() {
         val held = com.couchsubs.mobile.core.MenuHeldSender(
             subtitleServer, { detector.menu || regionWatcher?.mapRecentlyRead == true }, { diag(it) })
         menuSender = held
-        pipeline =SubtitlePipeline(translator, held).apply {
+        pipeline =SubtitlePipeline(legacyTranslator(translator), held).apply {
             nativeTurkish = { settings.nativeTurkishDubbing }
             publishesTurkishSource = false
             // GTA 6'nın altyazısı beyazdır: telefon bulunamasa da sohbet balonları (açık zeminde koyu yazı) altyazı olmaz.
@@ -1229,16 +1274,17 @@ class TranslationService : Service() {
             // Yarım ya da bozuk okuma hemen çevrilmez; aynı satırın en iyi okuması çevrilir (Windows ve iPhone ile aynı).
             holdReadings = true
             liveSpeechEnabled = {
-                settings.dubbingEnabled && settings.professionalDubbing && (!youtube || !youtubeUiVisible)
+                !readyMode() && settings.dubbingEnabled && settings.professionalDubbing && (!youtube || !youtubeUiVisible)
             }
-            onLiveSpeech = { lines, capturedAt ->
+            onLiveSpeech = speech@{ lines, capturedAt ->
+                if (readyMode()) return@speech
                 Services.dubber.apply {
                     liveStats.pair()
                     server = this@TranslationService.server
                 }.speak(lines, settings.dubbingCast, settings.dubbingOutput, capturedAt)
             }
             dubbingLatency = { Services.dubber.latency }
-            onPrepareSpeech = { lines -> if (thermal < 2) Services.dubber.preload(lines) }
+            onPrepareSpeech = { lines -> if (!readyMode() && thermal < 2) Services.dubber.preload(lines) }
             onSpeechDrop = { reason, count ->
                 Services.dubber.liveStats.translationDrop(count, reason)
                 Log.d(TAG, "JARVIS replik çıkarıldı ($count) — $reason")
@@ -1287,7 +1333,7 @@ class TranslationService : Service() {
                 LiveState.shown(pair, pair.packId?.let { packTitles?.get(it) ?: it })
                 // Türkçe dublaj (iPhone ve masaüstüyle aynı): yeni altyazının cümleleri telefonun Türkçe sesiyle okunur. Aslıyla
                 // gösterilen ünlem ("Hey!", #1576) seslendirilmez (iPhone ve masaüstünde de konuşma gitmez).
-                if (settings.dubbingEnabled && !settings.professionalDubbing && (!youtube || !youtubeUiVisible) &&
+                if (!readyMode() && settings.dubbingEnabled && !settings.professionalDubbing && (!youtube || !youtubeUiVisible) &&
                     !pair.displayOnly && pair.origin != SubtitlePipeline.ORIGINAL) {
                     val lines = if (pair.origin == SubtitlePipeline.NATIVE_TURKISH) {
                         com.couchsubs.mobile.core.SpokenLine.nativeTurkish(pair.source)
@@ -1326,8 +1372,8 @@ class TranslationService : Service() {
             // ortak havuza önerilmez (arayüz yazıları havuzu kirletmesin). Mac ve iPhone ile aynı.
             val areaReader = SubtitleReader(settings.sourceLanguage).also { regionReader = it }
             // Ön okuma, bulut kotasını tüketmemeli veya paketin son eşleşmesini (oyun tanıma) değiştirmemeli.
-            val areaTranslator = engineTranslator(free.separate())
-            val earlyTranslator = if (settings.engine == EngineChoice.FREE && packTitles == null) engineTranslator(free.separate()) else null
+            val areaTranslator = legacyTranslator(engineTranslator(free.separate()))
+            val earlyTranslator = if (settings.engine == EngineChoice.FREE && packTitles == null) legacyTranslator(engineTranslator(free.separate())) else null
             regionWatcher = com.couchsubs.mobile.core.RegionWatcher({ crop -> (regionReader ?: areaReader).read(crop.pixels as RegionPixels) },
                 areaTranslator, subtitleServer,
                 prefetchWork = regionPrefetch,
@@ -1376,7 +1422,7 @@ class TranslationService : Service() {
         // Ücretsiz modelin ilk indirilmesi (yaklaşık 30 MB); oyun paketleri beklemeden çalışır.
         background.execute {
             try {
-                free.prepare()
+                if (!readyMode()) free.prepare()
             } catch (error: Exception) {
                 Log.w(TAG, "ML Kit model", error)
                 // Deneme modu model olmadan da hazır çeviriyle sürer; uyarı gösterilmez.
@@ -1397,6 +1443,7 @@ class TranslationService : Service() {
             val captureClock = frame.observedAt ?: com.couchsubs.mobile.core.monotonicClock()
             val now = System.currentTimeMillis()
             val captureEpoch = youtubeEpoch
+            val packMode = readyMode()
             if (youtube && (youtubePaused || youtubeUiVisible)) return@onFrame
             // Bellek sınırdaysa (MemoryGuard) önbellekler boşaltılır, telefon araması ve kare işleme birkaç saniye seyrekleşir
             // (iPhone ile aynı; #1488, #1490, #1492, #1494). Çeviri kesilmez.
@@ -1422,7 +1469,7 @@ class TranslationService : Service() {
                 rapidFrames.clear()
                 return@onFrame
             }
-            if (!youtube) {
+            if (!youtube && !packMode) {
                 if (screenRequested.compareAndSet(true, false)) startScreen(frame)
                 else if (screenRefreshRequested.compareAndSet(true, false)) startScreen(frame, refresh = true)
                 else followTick(frame, now)
@@ -1443,22 +1490,22 @@ class TranslationService : Service() {
             // etiketleri altyazı olarak gösterilmesin; menü kapanınca bekletilen konuşma satırı gönderilir (MenuHeldSender,
             // #1240). Eskiden menüde altyazı hiç okunmuyordu; menü sanılan anlarda konuşma satırları kayboluyordu.
             // Menüdeki kareler sessizlik özetinde sayılır (bkz. SubtitlePipeline.skipForMenu).
-            if (menuSender?.poll() == true) pipeline?.skipForMenu()
+            if (!packMode && menuSender?.poll() == true) pipeline?.skipForMenu()
             // Telefon izleyicisi altyazı okumasından önce bakar: telefon açık değilken onun bu aralıktaki araması altyazı
             // hattının da sonucudur, telefon kare iş parçacığında ikinci kez aranmaz ([GamePhoneTracker.unaided], CS-5KWE5M).
-            if (!youtube) offerGamePhone(frame)
+            if (!youtube && !packMode) offerGamePhone(frame)
             // Sampling is independent of OCR availability. The actual recognizer keeps its
             // original serial and thermal cadence. Special GTA phone/card paths still use
             // the original live frame, because their metadata is frame-specific.
             val area = region
-            val recall = settings.dubbingEnabled && settings.professionalDubbing &&
-                settings.rapidDialogueCapture && !demo && !playsGta6 && !detector.menu &&
+            val recall = (packMode || settings.dubbingEnabled && settings.professionalDubbing &&
+                settings.rapidDialogueCapture && !demo && !playsGta6) && !detector.menu &&
                 !fullScreenArea && thermal < 2
             val due = com.couchsubs.mobile.core.ReadPace.waitMs(now, lastRead.takeIf { it > 0 }, thermal,
-                live = settings.dubbingEnabled && settings.fastSubtitleDetection &&
+                live = packMode || settings.dubbingEnabled && settings.fastSubtitleDetection &&
                     ((settings.nativeTurkishDubbing && settings.extraDubbingOcrVerification) ||
                         (settings.professionalDubbing && (settings.smartSubtitleOcr || settings.rapidDialogueCapture) && !demo)),
-                rapid = recall && settings.fastSubtitleDetection) == 0L
+                rapid = recall && (packMode || settings.fastSubtitleDetection)) == 0L
             val recallKey = listOf(sourceGeneration, captureEpoch, area, frame.width, frame.height, reader, settings.sourceLanguage)
             fun offerRapidFrame() {
                 val offered = rapidFrames.offer(recallKey, captureClock) {
@@ -1549,12 +1596,16 @@ class TranslationService : Service() {
                     lastRead = now
                     reading.set(true)
                     val frameGeneration = sourceGeneration
+                    val readyEpoch = synchronized(youtubeDispatch) {
+                        syncReadySelection()
+                        readyPlayback.session.epoch
+                    }
                     try {
                         ocr.execute {
                             if (frameGeneration != sourceGeneration || area != region || destroyed ||
                                 (youtube && (youtubePaused || youtubeUiVisible || captureEpoch != youtubeEpoch))) {
                                 reading.set(false)
-                            } else read(pixels, area, sample?.capturedAt ?: capturedAt, phone, unconfirmed, cards, captureEpoch)
+                            } else read(pixels, area, sample?.capturedAt ?: capturedAt, phone, unconfirmed, cards, captureEpoch, frameGeneration, readyEpoch)
                         }
                         if (youtube) youtubeOcrSubmitted.incrementAndGet()
                     } catch (_: java.util.concurrent.RejectedExecutionException) {
@@ -1562,7 +1613,7 @@ class TranslationService : Service() {
                     }
                 }
             }
-            if (youtube) return@onFrame
+            if (youtube || packMode) return@onFrame
             offerScreenText(frame)
             // Ek alanlar saniyede bir, kendi iş parçacığında okunur; altyazı okumasını beklemez, onu bekletmez.
             // Oyun telefonu açıkken telefonun yazıları telefon okuyucusundadır; kenar bildirimi sayılmaz (telefon çevirisi
@@ -1613,6 +1664,7 @@ class TranslationService : Service() {
                 resetScreenText()
             }
             // Bağlantı koptuysa (görüntü bekçisi dahil) TV'de eski altyazı kalmasın (iPhone, Mac ve Windows'taki gibi).
+            if (state is SessionState.Disconnected || (wasStreaming && !streaming)) resetReadyPlayback()
             if (state is SessionState.Disconnected) {
                 pipeline?.reset()
                 server?.clear()
@@ -1639,6 +1691,7 @@ class TranslationService : Service() {
             // Elle seçilen oyunda satırlar yalnız o oyunun paketinde aranır, paketi yoksa hiç aranmaz (#218).
             PlayedGame.packs = library
             PlayedGame.onChange = { game ->
+                resetReadyPlayback()
                 resetGamePhone()
                 regionWatcher?.reset()
                 playedGame = game?.name
@@ -2117,7 +2170,7 @@ class TranslationService : Service() {
                 val echo = com.couchsubs.mobile.core.SubtitleEcho.shared
                 val reading = echo.filter(read, geometry = echo.hasRecent)
                 // Yapay zekâda ekranın bütün yazıları tek istekte gider (bkz. AiTranslator.translateAll).
-                val translator = engineTranslator(free.separate())
+                val translator = legacyTranslator(engineTranslator(free.separate()))
                 // Yazıların içindeki kumanda simgeleri okunan kareden kesilir (ButtonIcons). Çeviriler özgün yazının
                 // stilinde kendi yerlerine çizilir; GTA 6 telefonunun yazıları yanında mesaj kartında (ScreenPhoneCard).
                 val phone = com.couchsubs.mobile.core.ScreenPhoneCard.phone(
@@ -2167,19 +2220,20 @@ class TranslationService : Service() {
     }
 
     private fun read(pixels: RegionPixels, area: CropRegion, capturedAt: Long,
-                     phone: com.couchsubs.mobile.core.ScreenPhoneCard.Handset? = null, unconfirmed: Boolean = false,
-                     cards: com.couchsubs.mobile.core.GrayFrame? = null, captureEpoch: Int = 0) {
+                     phone: com.couchsubs.mobile.core.ScreenPhoneCard.Handset?, unconfirmed: Boolean,
+                     cards: com.couchsubs.mobile.core.GrayFrame?, captureEpoch: Int, frameGeneration: Int, readyEpoch: Long) {
         try {
             // Bölge değişmediyse (aynı altyazı duruyor) yeniden okunmaz; son okuma hattı yine besler (kararlılık ve
             // silme saate bağlıdır, Windows'taki ReadScheduler gibi). Aynı okuma en çok 20 kare (hızlı okumada 2) kullanılır.
             val current = pipeline ?: return
             // Bekleme ayarları çeviri sürerken de değişebilir (Ayarlar'daki kaydırıcılar); her karede güncel değer uygulanır.
             current.applyWaits(settings.misreadWaitMs, settings.partialWaitMs)
-            val guarded = settings.dubbingEnabled && settings.nativeTurkishDubbing && settings.extraDubbingOcrVerification && !demo
+            val packMode = readyMode()
+            val guarded = !packMode && settings.dubbingEnabled && settings.nativeTurkishDubbing && settings.extraDubbingOcrVerification && !demo
             val maxReuse = if (settings.fastSubtitleDetection || guarded) FAST_MAX_REUSE else DEFAULT_MAX_REUSE
             if (!guarded) dubbingReadGuard.reset()
             val started = com.couchsubs.mobile.core.monotonicClock()
-            val smartRequested = settings.dubbingEnabled && settings.professionalDubbing && settings.smartSubtitleOcr && !demo
+            val smartRequested = packMode || settings.dubbingEnabled && settings.professionalDubbing && settings.smartSubtitleOcr && !demo
             val smart = smartRequested && !guarded && !detector.menu && !unconfirmed && phone == null && cards == null
             val epochChanged = youtube && lastYoutubeReadEpoch != captureEpoch
             if (epochChanged) dubbingReadGuard.reset()
@@ -2226,6 +2280,24 @@ class TranslationService : Service() {
             if (!reused && result.lines.isNotEmpty() && settings.dubbingEnabled && settings.professionalDubbing) {
                 Services.dubber.liveStats.frame()
             }
+            val routedToPack = synchronized(youtubeDispatch) {
+                val active = syncReadySelection()
+                if (destroyed || frameGeneration != sourceGeneration || readyEpoch != readyPlayback.session.epoch ||
+                    (youtube && (youtubePaused || youtubeUiVisible || captureEpoch != youtubeEpoch))) return
+                if (active && settings.sourceLanguage == "en") {
+                    if (youtube && youtubeSubtitles.isPlayerChrome(result, youtubeTitle)) {
+                        flushYoutube()
+                    } else if (detector.menu || unconfirmed || phone != null || cards != null) {
+                        resetReadyPlayback(keepVisible = true)
+                    } else {
+                        val reading = if (youtube) youtubeSubtitles.filter(result, area.box)
+                        else result.subtitleBlock(area.box, rapidDialogue = readyPlayback.session::matches)
+                        readyPlayback.session.observe(reading, capturedAt, fresh = !reused)
+                    }
+                }
+                active
+            }
+            if (routedToPack) return
             // Native interaction prompts intentionally bypass the dialogue-only HUD filter, but only on
             // explicit opt-in, within the selected OCR region, and never when dialogue or a menu is present.
             val promptsOn = !youtube && settings.nativeTurkishDubbing && settings.nativePromptDubbing && settings.dubbingEnabled
@@ -2282,6 +2354,18 @@ class TranslationService : Service() {
 
     /** Çevrimiçi motor seçilip anahtarı girildiyse o, hatada yerel motor; yoksa null. */
     /** Seçili motor; deneme modunda motor çeviremezse örnek satırların hazır çevirisi ([DemoTranslator]). */
+    private fun legacyTranslator(delegate: TextTranslator) = object : TextTranslator by delegate {
+        override fun translate(text: String): String {
+            check(!readyMode())
+            return delegate.translate(text)
+        }
+
+        override fun translateAll(texts: List<String>): List<String> {
+            check(!readyMode())
+            return delegate.translateAll(texts)
+        }
+    }
+
     private fun engineTranslator(free: TextTranslator): TextTranslator {
         val engine = settings.engine
         val online = onlineTranslator(free)
@@ -2516,6 +2600,7 @@ class TranslationService : Service() {
             source.start()
         }
         markReconnectStart()
+        resetReadyPlayback()
         pipeline?.reset()
         server?.clear()
     }
@@ -2558,6 +2643,8 @@ class TranslationService : Service() {
 
     override fun onDestroy() {
         synchronized(lifecycle) { destroyed = true }
+        readySettingsJob?.cancel()
+        synchronized(youtubeDispatch) { readyPlayback.close() }
         if (youtube) {
             session?.dispose()
             flushYoutube()

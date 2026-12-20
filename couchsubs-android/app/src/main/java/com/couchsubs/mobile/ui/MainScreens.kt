@@ -679,6 +679,7 @@ fun PacksScreen(onBack: () -> Unit, packInUse: String?, onSettings: () -> Unit =
                         }
                     }
                 }
+                ReadyDubbingPacksSection()
                 ImportedPacksSection()
                 Tile(Modifier.fillMaxWidth()) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Tokens.Space.gap)) {
