@@ -5,48 +5,43 @@ import android.app.Activity
 import android.content.Intent
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
+import android.os.SystemClock
 import android.media.projection.MediaProjectionConfig
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Bundle
-import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
-import android.widget.FrameLayout
-import android.widget.TextView
 import com.couchsubs.mobile.core.CropRegion
 
 /** Debug-only screen for verifying genuine platform consent and the production capture service. */
 class YoutubeStartupProbeActivity : Activity() {
-    private lateinit var caption: TextView
+    private lateinit var testPlayer: View
+    private var playerText = "The boat is ready."
     @Volatile var result = "waiting"
         private set
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        caption = TextView(this).apply {
-            text = "The boat is ready."
-            textSize = 24f
-            setTextColor(Color.WHITE)
+        testPlayer = object : View(this) {
+            private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                textAlign = Paint.Align.CENTER
+                color = Color.WHITE
+            }
+
+            override fun onDraw(canvas: Canvas) {
+                canvas.drawColor(Color.rgb(32, 32, 32))
+                // Simulate an updating player surface above the production OCR crop.
+                val x = (width * ((SystemClock.uptimeMillis() % 1800L) / 1800f))
+                canvas.drawRect(x, height * .25f, x + width * .16f, height * .32f, paint)
+                paint.textSize = minOf(width * .076f, height * .11f)
+                canvas.drawText(playerText, width * .5f, height * .78f, paint)
+                postInvalidateDelayed(95L)
+            }
         }
-        setContentView(FrameLayout(this).apply {
-            setBackgroundColor(Color.BLACK)
-            // MediaProjection may stop delivering duplicates of a static screen. Keep a
-            // tiny part of the test player moving outside the subtitle crop.
-            addView(object : View(context) {
-                private var bright = false
-                override fun onDraw(canvas: Canvas) {
-                    canvas.drawColor(if (bright) Color.WHITE else Color.BLACK)
-                    bright = !bright
-                    postInvalidateDelayed(90)
-                }
-            }, FrameLayout.LayoutParams(12, 12, Gravity.TOP or Gravity.START))
-            addView(caption, FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL,
-            ).apply { bottomMargin = (64 * resources.displayMetrics.density).toInt() })
-        })
+        setContentView(testPlayer)
     }
 
     @Volatile var focused = false
@@ -57,7 +52,10 @@ class YoutubeStartupProbeActivity : Activity() {
         focused = hasFocus
     }
 
-    fun showPlayerText(text: String) { caption.text = text }
+    fun showPlayerText(text: String) {
+        playerText = text
+        testPlayer.invalidate()
+    }
 
     fun capturedFrames(): Long = TranslationService.youtubeCapturedFrames()
 
@@ -93,7 +91,7 @@ class YoutubeStartupProbeActivity : Activity() {
             result = "denied"
         } else {
             result = runCatching {
-                if (TranslationService.startYoutube(this, data, CropRegion()))
+                if (TranslationService.startYoutube(this, data, CropRegion(top = .57, bottom = .93, left = .03, right = .97)))
                     "requested" else "rejected"
             }.getOrElse { "failed:${it.javaClass.simpleName}" }
         }

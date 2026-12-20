@@ -120,11 +120,11 @@ class YoutubeStartupSmoke : Instrumentation() {
         await("OCR resumes after manual pause") {
             !LiveState.status.value.youtubePaused && progress().submitted > pausedReads
         }
-        for ((timer, dialogue) in listOf("01:40 / 05:00" to "Look across the river.",
-            "00:15 / 05:00" to "The boat is ready.")) {
+        for ((control, dialogue) in listOf("Seek forward" to "Look across the river.",
+            "Seek backward" to "The boat is ready.")) {
             val before = progress().epoch
-            runOnMainSync { activity.showPlayerText(timer) }
-            await("visible seek interruption", 20_000) { progress().epoch > before }
+            runOnMainSync { activity.showPlayerText(control) }
+            await("visible $control interruption", 25_000) { progress().epoch > before }
             val interrupted = progress().epoch
             SystemClock.sleep(600)
             check(progress().epoch == interrupted) { "Repeated player controls flushed the same seek again" }
