@@ -286,8 +286,20 @@ jobs:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.JARVIS_ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.JARVIS_ANDROID_KEY_ALIAS }}
         run: |
-          if ! gradle assembleRelease --max-workers=2 -Pjarvis.allowNoBundledPacks=true -Pcouchsubs.abis=arm64-v8a -Pcouchsubs.patchChiaki=true -Pcouchsubs.requireTvPackages=true --no-daemon > "$RUNNER_TEMP/jarvis-gradle.log" 2>&1; then
-            details=$(grep -E '^e: |^CMake Error|^Execution failed for task|^Caused by:|^> |OutOfMemory|lintVital.*error' "$RUNNER_TEMP/jarvis-gradle.log" | tail -n 16 | paste -sd ' ' | cut -c1-1600)
+          build_release() {
+            gradle assembleRelease --max-workers=2 -Pjarvis.allowNoBundledPacks=true -Pcouchsubs.abis=arm64-v8a -Pcouchsubs.patchChiaki=true -Pcouchsubs.requireTvPackages=true --no-daemon > "$RUNNER_TEMP/jarvis-gradle.log" 2>&1
+          }
+          if ! build_release; then
+            if grep -Eq 'Could not resolve all files|Could not (download|GET|HEAD)|Received status code (429|5[0-9]{2})' "$RUNNER_TEMP/jarvis-gradle.log"; then
+              echo "::warning::Release dependency resolution failed. Retrying once after 45 seconds."
+              sleep 45
+              build_release || release_failed=true
+            else
+              release_failed=true
+            fi
+          fi
+          if [[ "${release_failed:-false}" == true ]]; then
+            details=$(grep -E '^[[:space:]]*(e: |CMake Error|Execution failed for task|Caused by:|> Could not|> Received status code)|OutOfMemory|lintVital.*error' "$RUNNER_TEMP/jarvis-gradle.log" | tail -n 14 | paste -sd ' ' | cut -c1-1800)
             echo "::error::Release build failed. $details"
             exit 1
           fi
