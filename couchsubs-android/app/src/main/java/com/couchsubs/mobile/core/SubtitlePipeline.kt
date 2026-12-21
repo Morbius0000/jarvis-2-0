@@ -171,6 +171,10 @@ class SubtitlePipeline(
     private class Request(source: String, val number: Int, val box: TextBox?, val session: Int,
                           val capturedAt: Long? = null, val ocrMs: Int? = null, val firstSeenAt: Long? = null,
                           val enqueuedAt: Long = 0, val liveSpeech: Boolean = false) {
+        val traceId = if (liveSpeech) DubEvents.next() else 0L
+        init {
+            if (liveSpeech) DubEvents.log("live_detected", traceId, ms = ocrMs?.toLong() ?: 0L)
+        }
         var preparedSpeech: List<SpokenLine>? = null
         /** Ad sonradan okunursa ([nameRead]) adlı okumaya döner; çeviriye giden cümle aynı kalır. */
         @Volatile var source = source
@@ -1470,7 +1474,12 @@ class SubtitlePipeline(
             else it
         }
         if (speech.isEmpty()) return
-        onLiveSpeech?.invoke(speech, speechTime(request))
+        val traced = speech.mapIndexed { index, line ->
+            val id = if (index == 0) request.traceId else DubEvents.next()
+            DubEvents.log("live_verified", id, ms = now() - request.enqueuedAt)
+            line.copy().also { it.appearanceId = id }
+        }
+        onLiveSpeech?.invoke(traced, speechTime(request))
         lastSpoken = request
     }
 
@@ -1524,6 +1533,7 @@ class SubtitlePipeline(
         onTranslationResult?.invoke(null)
         var translated: String
         val translationMs = maxOf(0, (now() - started).toInt())
+        if (request.liveSpeech) DubEvents.log("live_translation", request.traceId, ms = translationMs.toLong())
         if (request.liveSpeech) dubbingLatency?.invoke()?.add("çeviri başlangıcı → bitişi", translationMs * 1_000_000L)
         var total: Int? = null
         synchronized(lock) {

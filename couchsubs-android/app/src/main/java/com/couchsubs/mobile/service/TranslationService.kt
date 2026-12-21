@@ -2422,11 +2422,14 @@ class TranslationService : Service() {
                         }
                     }
                 }
+                if (!active) trace?.stage("live_player_filter",
+                    com.couchsubs.mobile.core.monotonicClock() - filterAt)
                 active
             }
             if (routedToPack) return
             // Native interaction prompts intentionally bypass the dialogue-only HUD filter, but only on
             // explicit opt-in, within the selected OCR region, and never when dialogue or a menu is present.
+            val liveFilterAt = System.nanoTime()
             val promptsOn = !youtube && settings.nativeTurkishDubbing && settings.nativePromptDubbing && settings.dubbingEnabled
             val dialogueReading = if (settings.nativeTurkishDubbing && settings.dubbingEnabled) com.couchsubs.mobile.core.Reading(result.lines.filterNot {
                 val hud = com.couchsubs.mobile.core.LiveDubbingPolicy.isHud(it.text)
@@ -2442,7 +2445,9 @@ class TranslationService : Service() {
                 if (command != null) Services.dubber.speak(
                     listOf(com.couchsubs.mobile.core.SpokenLine(command, command)), settings.dubbingCast, settings.dubbingOutput)
             } else if (!promptsOn) nativePrompts.reset()
-            fun process(reading: com.couchsubs.mobile.core.Reading) = current.process(reading, area.box,
+            fun process(reading: com.couchsubs.mobile.core.Reading) {
+                trace?.stage("live_filter", (System.nanoTime() - liveFilterAt) / 1_000_000)
+                current.process(reading, area.box,
                 com.couchsubs.mobile.core.RegionSignature.of(pixels.nv21, pixels.width, pixels.height),
                 capturedAt, ocrMs, phone, reused = reused,
                 rapidDialogue = settings.dubbingEnabled && settings.professionalDubbing &&
@@ -2450,6 +2455,7 @@ class TranslationService : Service() {
                 darkInk = com.couchsubs.mobile.core.InkTone.sampler(pixels.gray),
                 packageLook = com.couchsubs.mobile.core.PackageText.sampler(pixels.gray, pixels.color), unconfirmed = unconfirmed,
                 noticeCard = cards?.let { com.couchsubs.mobile.core.NoticeCard.sampler(it) })
+            }
             if (youtube) synchronized(youtubeDispatch) {
                 if (!destroyed && !youtubePaused && !youtubeUiVisible && captureEpoch == youtubeEpoch) {
                     val filtered = youtubeSubtitles.filter(dialogueReading, area.box)
@@ -2459,6 +2465,7 @@ class TranslationService : Service() {
             } else if (!com.couchsubs.mobile.core.Alpha20.distinguishEmpty ||
                 result.lines.isEmpty() || dialogueReading.lines.isNotEmpty()) process(dialogueReading)
         } catch (error: java.util.concurrent.TimeoutException) {
+            trace?.stage("ocr_timeout_elapsed", com.couchsubs.mobile.core.monotonicClock() - workAt)
             if (trace != null) readyDiagnostics.count("ocr_timeout")
             inkReuse.reset()
             reusedReads = DEFAULT_MAX_REUSE

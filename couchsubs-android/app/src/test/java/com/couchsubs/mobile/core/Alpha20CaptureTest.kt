@@ -5,6 +5,19 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class Alpha20CaptureTest {
+    @Test fun timingExportPreservesIdsAndUnits() {
+        val turn = DubEvents.next()
+        DubEvents.log("verified", turn, 42, 75)
+        val out = java.io.StringWriter()
+        DubEvents.export(out)
+        val rows = out.toString().lineSequence().filter { it.isNotBlank() }.map { org.json.JSONObject(it) }.toList()
+        assertEquals("nanoTime", rows.first().getString("clock"))
+        val row = rows.last()
+        assertEquals(turn, row.getLong("turn"))
+        assertEquals(42L, row.getLong("frame"))
+        assertEquals(75L, row.getLong("ms"))
+    }
+
     @Test fun taskOwnsBufferPastTimeout() {
         val pool = RoiPool(64)
         val image = pool.borrow(64)

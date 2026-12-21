@@ -86,6 +86,7 @@ internal class ReadyPlayback(
         if (!hit.cue.hasWav) {
             ReadyDiagnostics.count("ready_text")
             val output = SpokenLine(hit.cue.english, hit.cue.turkish, hit.cue.character)
+            output.appearanceId = frame?.turn ?: 0L
             shownText(pack, hit, capturedAt)
             if (current()) dubber().let {
                 it.speakReadyText(output, hit.cue.voiceId, capturedAt, it.readyVersion(), ::current,
@@ -131,9 +132,14 @@ internal class ReadyPlayback(
         return try {
             translations.execute {
                 if (!current() || !safe() || !current() || !phone.canSendHybrid(line, approvedVoice)) return@execute
-                val text = runCatching { com.couchsubs.mobile.core.DubPolicy.dialogue(line.speaker) { engine.translate(line.english) } }.getOrNull()?.trim().orEmpty()
+                val start = System.nanoTime()
+                val text = runCatching {
+                    com.couchsubs.mobile.core.DubPolicy.dialogue(line.speaker) { engine.translate(line.english) }
+                }.getOrNull()?.trim().orEmpty()
+                com.couchsubs.mobile.core.DubEvents.log("hybrid_translation", line.appearanceId,
+                    ms = (System.nanoTime() - start) / 1_000_000)
                 if (text.isEmpty() || !current()) return@execute
-                val output = line.copy(turkish = text)
+                val output = line.copy(turkish = text).also { it.appearanceId = line.appearanceId }
                 phone.speakReadyText(output, approvedVoice, capturedAt, version, ::current)
                 if (current()) translated(output)
             }

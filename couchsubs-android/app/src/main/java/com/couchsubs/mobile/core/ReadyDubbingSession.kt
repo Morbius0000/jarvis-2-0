@@ -201,7 +201,9 @@ internal class ReadyDubbingSession(
                     ReadyResolution.AlreadyPlayed -> return
                 }
                 if (event.lastDecision != tag) {
-                    ReadyDiagnostics.record("match", (System.nanoTime() - matchStarted) / 1_000_000)
+                    val elapsed = (System.nanoTime() - matchStarted) / 1_000_000
+                    ReadyDiagnostics.record("match", elapsed)
+                    DubEvents.log("match_$tag", event.id, trace?.id ?: 0, elapsed)
                     event.lastDecision = tag
                     trace?.let { ReadyDiagnostics.decision(it, event.number, event.slot, tag) }
                     diagnosed(decision)
@@ -299,7 +301,7 @@ internal class ReadyDubbingSession(
                         resolution.allowsLiveFallback(hybrid)) {
                         val snapshot = byText.keys
                         val allowed = { snapshot.none { near(it, turn.key) } }
-                        val line = SpokenLine(turn.text, "", speaker)
+                        val line = SpokenLine(turn.text, "", speaker).also { it.appearanceId = event.id }
                         val accepted = guardedFallback?.invoke(line, epoch, capturedAt, allowed)
                             ?: (allowed() && fallback(line, epoch, capturedAt))
                         if (accepted) {

@@ -34,6 +34,9 @@ enum class DubbingOutput(val id: String) {
 
 /** Seslendirilecek bir cümle (Swift SpokenLine). */
 data class SpokenLine(val english: String, val turkish: String, val speaker: String? = null, val newTurn: Boolean = false) {
+    // Excluded from data-class equality: IDs must never affect repeat detection or archive keys.
+    internal var appearanceId = 0L
+
     companion object {
         fun nativeTurkish(source: String): List<SpokenLine> = turns(source, filterHud = true)
 

@@ -390,7 +390,7 @@ class PhoneDubber(context: Context, provider: ProfessionalVoiceProvider? = null)
                 continue
             }
             val queuedAt = System.nanoTime()
-            val speechId = DubEvents.next()
+            val speechId = line.appearanceId.takeIf { it > 0 } ?: DubEvents.next()
             DubEvents.log("voice_offered", speechId)
             // Rough estimate until finalized PCM supplies the actual duration.
             pendingSpeech[speechId] = (request.text.length * 65L).coerceIn(350L, 30_000L)
@@ -449,6 +449,7 @@ class PhoneDubber(context: Context, provider: ProfessionalVoiceProvider? = null)
                                         pendingSpeech.remove(speechId)
                                     }
                                 }
+                                DubEvents.log("voice_accepted", speechId)
                                 handedOff = true
                                 true
                             } catch (_: RejectedExecutionException) {
@@ -754,6 +755,8 @@ class PhoneDubber(context: Context, provider: ProfessionalVoiceProvider? = null)
                     at += n
                     offset += n
                     if (!playing) {
+                        DubEvents.log(if (ready) "ready_first_write" else "live_first_write",
+                            trace?.turn ?: speechId, ms = monotonicClock() - enqueuedAt)
                         if (!active() || stream.state().failed) return false
                         updateSpeed(stream.state(), initial = true)
                         synchronized(playerLock) {
@@ -888,6 +891,7 @@ class PhoneDubber(context: Context, provider: ProfessionalVoiceProvider? = null)
                         actualSpeed = playbackParams.speed
                     }.onFailure { Log.w(TAG, "WAV speed unsupported; normal playback retained", it) }
                     if (!isPlaying) start()
+                    if (speechId != null) DubEvents.log("wav_play_request", speechId)
                     enqueuedAt?.let { latency.add("WAV start çağrısı", (monotonicClock() - it) * 1_000_000) }
                 }
             }
@@ -900,6 +904,11 @@ class PhoneDubber(context: Context, provider: ProfessionalVoiceProvider? = null)
             while (generation.get() == number && android.os.SystemClock.elapsedRealtime() < deadline) {
                 val position = synchronized(playerLock) { runCatching { player?.currentPosition }.getOrNull() }
                 if (position != null && position > lastPosition) {
+                    if (Alpha20.timing && speechId != null) {
+                        pendingSpeech.computeIfPresent(speechId) { _, _ ->
+                            ((duration - position).coerceAtLeast(0) / actualSpeed).toLong()
+                        }
+                    }
                     lastPosition = position
                     deadline = android.os.SystemClock.elapsedRealtime() + 2500L
                 }
