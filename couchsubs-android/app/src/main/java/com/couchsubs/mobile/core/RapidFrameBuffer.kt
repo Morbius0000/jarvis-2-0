@@ -10,6 +10,7 @@ internal class RapidFrameBuffer<T>(
     private val capacity: Int = 5,
     private val maxAgeMs: Long = 250,
     private val sampleMs: Long = 50,
+    private val discard: (T) -> Unit = {},
     private val identical: (T, T) -> Boolean,
 ) {
     data class Sample<T>(val capturedAt: Long, val value: T, val lastSeenAt: Long = capturedAt)
@@ -22,6 +23,7 @@ internal class RapidFrameBuffer<T>(
     init { require(capacity > 0 && maxAgeMs > 0 && sampleMs > 0) }
 
     @Synchronized fun clear() {
+        queue.forEach { discard(it.value) }
         queue.clear()
         key = null
         lastSample = null
@@ -35,7 +37,7 @@ internal class RapidFrameBuffer<T>(
             key = newKey
         }
         while (queue.firstOrNull()?.let { now - it.lastSeenAt >= maxAgeMs } == true) {
-            queue.removeFirst()
+            discard(queue.removeFirst().value)
             dropped++
         }
         return dropped
@@ -49,11 +51,11 @@ internal class RapidFrameBuffer<T>(
         // Repeated pixels keep their initial timestamp, but remain eligible while still visible.
         val previous = queue.lastOrNull()
         if (previous != null && identical(previous.value, frame)) {
-            queue.removeLast()
+            discard(queue.removeLast().value)
             queue.addLast(previous.copy(value = frame, lastSeenAt = now))
             return Offer(false, dropped)
         }
-        if (queue.size == capacity) { queue.removeFirst(); dropped++ }
+        if (queue.size == capacity) { discard(queue.removeFirst().value); dropped++ }
         queue.addLast(Sample(now, frame))
         return Offer(true, dropped)
     }
@@ -64,7 +66,7 @@ internal class RapidFrameBuffer<T>(
         // disappeared frames. A still-visible duplicate refreshes lastSeenAt only.
         while (queue.size > 1 && now - queue.last().lastSeenAt < maxWaitMs &&
             now - queue.first().lastSeenAt >= maxWaitMs) {
-            queue.removeFirst()
+            discard(queue.removeFirst().value)
             dropped++
         }
         return Take(queue.removeFirstOrNull(), dropped)

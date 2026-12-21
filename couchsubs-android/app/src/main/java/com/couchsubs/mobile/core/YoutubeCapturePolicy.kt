@@ -73,7 +73,24 @@ internal class YoutubeSubtitleGate {
     private var lastVisible = ""
     private var beforeInterruption = ""
 
+    private var lastEmptyAt: Long? = null
+
+    fun observeSource(reading: Reading, at: Long) {
+        if (!Alpha20.distinguishEmpty || waitingForPlayer) return
+        if (reading.lines.isNotEmpty()) {
+            lastEmptyAt = null
+            return
+        }
+        val previous = lastEmptyAt
+        if (previous != null && at > previous) {
+            beforeInterruption = ""
+            lastVisible = ""
+        }
+        lastEmptyAt = at
+    }
+
     fun interrupt() {
+        lastEmptyAt = null
         if (lastVisible.isNotEmpty()) beforeInterruption = lastVisible
     }
 

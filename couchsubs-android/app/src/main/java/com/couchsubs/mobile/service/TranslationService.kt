@@ -662,7 +662,7 @@ class TranslationService : Service() {
     private val ocr = Executors.newSingleThreadExecutor { Thread(it, "CouchSubs OCR").apply { isDaemon = true } }
     private val background = Executors.newSingleThreadScheduledExecutor { Thread(it, "CouchSubs background").apply { isDaemon = true } }
     private val reading = AtomicBoolean(false)
-    private val rapidFrames = com.couchsubs.mobile.core.RapidFrameBuffer<RegionPixels> { a, b ->
+    private val rapidFrames = com.couchsubs.mobile.core.RapidFrameBuffer<RegionPixels>(discard = { it.release() }) { a, b ->
         a.width == b.width && a.height == b.height && a.left == b.left && a.top == b.top &&
             a.nv21.contentEquals(b.nv21)
     }
@@ -1587,7 +1587,7 @@ class TranslationService : Service() {
                 val offered = rapidFrames.offer(recallKey, captureClock) {
                     // Cap memory before allocation; copy only ROI (decoder reuses its buffer).
                     SubtitleReader.copyRegion(frame, area,
-                        maxPixels = com.couchsubs.mobile.core.SubtitleFrameIdentity.MAX_PIXELS, lumaOnly = packMode)
+                        maxPixels = com.couchsubs.mobile.core.SubtitleFrameIdentity.MAX_PIXELS, lumaOnly = packMode, pooled = packMode)
                 }
                 if (packMode && offered.dropped > 0) readyDiagnostics.count("buffer_discarded", offered.dropped)
                 Services.dubber.liveStats.bufferOffer(offered.stored, offered.dropped)
@@ -1673,7 +1673,7 @@ class TranslationService : Service() {
                 }
                 val sample = buffered?.sample
                 if (sample != null) offerRapidFrame()
-                (sample?.value ?: SubtitleReader.copyRegion(frame, area, lumaOnly = packMode))?.let { pixels ->
+                (sample?.value ?: SubtitleReader.copyRegion(frame, area, lumaOnly = packMode, pooled = packMode))?.let { pixels ->
                     val trace = if (packMode || (settings.dubbingEnabled && com.couchsubs.mobile.core.Alpha20.events)) readyDiagnostics.frame(sample?.capturedAt ?: capturedAt) else null
                     if (trace != null) {
                         val nextEligible = maxOf(readyLast?.plus(readyInterval) ?: callbackAt, readyWorkerFinishedAt ?: callbackAt)
@@ -1698,6 +1698,7 @@ class TranslationService : Service() {
                             if (frameGeneration != sourceGeneration || area != region || destroyed ||
                                 (youtube && (youtubePaused || youtubeUiVisible || captureEpoch != youtubeEpoch))) {
                                 if (trace != null) readyWorkerFinishedAt = com.couchsubs.mobile.core.monotonicClock()
+                                pixels.release()
                                 reading.set(false)
                             } else read(pixels, area,
                                 (if (packMode) sample?.lastSeenAt else sample?.capturedAt) ?: capturedAt,
@@ -1705,6 +1706,7 @@ class TranslationService : Service() {
                         }
                         if (youtube) youtubeOcrSubmitted.incrementAndGet()
                     } catch (_: java.util.concurrent.RejectedExecutionException) {
+                        pixels.release()
                         reading.set(false)
                     }
                 }
@@ -2390,6 +2392,8 @@ class TranslationService : Service() {
                     if (result.lines.isNotEmpty()) readyDiagnostics.count("ocr_nonempty")
                     readyDiagnostics.record("ocr", freshOcrMs.toLong())
                 }
+                if (youtube && !reused && !detector.menu && !unconfirmed && phone == null && cards == null)
+                    youtubeSubtitles.observeSource(result, capturedAt)
                 if (youtube && !reused) LiveState.update { it.copy(youtubeReadyOcr =
                     result.lines.joinToString(" / ") { line -> line.text }.take(240)) }
                 val filterAt = com.couchsubs.mobile.core.monotonicClock()
@@ -2409,7 +2413,13 @@ class TranslationService : Service() {
                         if (youtube && !reused && result.lines.isNotEmpty() && reading.lines.isEmpty())
                             LiveState.update { it.copy(youtubeReadyFiltered = it.youtubeReadyFiltered + 1) }
                         trace?.stage("caption_filter", com.couchsubs.mobile.core.monotonicClock() - filterAt)
-                        readyPlayback.session.observe(reading, capturedAt, fresh = !reused, youtube = youtube, trace = trace)
+                        val filtered = result.lines.isNotEmpty() && reading.lines.isEmpty()
+                        if (filtered && com.couchsubs.mobile.core.Alpha20.distinguishEmpty) {
+                            readyPlayback.session.unknown()
+                            com.couchsubs.mobile.core.DubEvents.log("filter_reject", frame = trace?.id ?: 0)
+                        } else {
+                            readyPlayback.session.observe(reading, capturedAt, fresh = !reused, youtube = youtube, trace = trace)
+                        }
                     }
                 }
                 active
@@ -2442,9 +2452,12 @@ class TranslationService : Service() {
                 noticeCard = cards?.let { com.couchsubs.mobile.core.NoticeCard.sampler(it) })
             if (youtube) synchronized(youtubeDispatch) {
                 if (!destroyed && !youtubePaused && !youtubeUiVisible && captureEpoch == youtubeEpoch) {
-                    process(youtubeSubtitles.filter(dialogueReading, area.box))
+                    val filtered = youtubeSubtitles.filter(dialogueReading, area.box)
+                    if (!com.couchsubs.mobile.core.Alpha20.distinguishEmpty ||
+                        result.lines.isEmpty() || filtered.lines.isNotEmpty()) process(filtered)
                 }
-            } else process(dialogueReading)
+            } else if (!com.couchsubs.mobile.core.Alpha20.distinguishEmpty ||
+                result.lines.isEmpty() || dialogueReading.lines.isNotEmpty()) process(dialogueReading)
         } catch (error: java.util.concurrent.TimeoutException) {
             if (trace != null) readyDiagnostics.count("ocr_timeout")
             inkReuse.reset()
@@ -2465,6 +2478,7 @@ class TranslationService : Service() {
             Log.w(TAG, "OCR", error)
             pipeline?.noteReadFailure(error)
         } finally {
+            pixels.release()
             readStartedAt = 0L
             if (trace != null) readyWorkerFinishedAt = com.couchsubs.mobile.core.monotonicClock()
             reading.set(false)

@@ -2,6 +2,8 @@
 package com.couchsubs.mobile.ocr
 
 import com.couchsubs.mobile.core.CropRegion
+import com.couchsubs.mobile.core.Alpha20
+import com.couchsubs.mobile.core.RoiPool
 import com.couchsubs.mobile.core.GrayFrame
 import com.couchsubs.mobile.core.Reading
 import com.couchsubs.mobile.core.TextBox
@@ -24,6 +26,9 @@ class RegionPixels(
     val captureNanos: Long = 0,
     val sourceCaptureNanos: Long = 0,
 ) {
+    internal var lease: RoiPool.Lease? = null
+    internal fun release() { lease?.release() }
+
     /** Kumanda simgelerinin kesileceği gri kare (NV21'in başı parlaklık düzlemidir; kopya alınmaz). */
     val gray: GrayFrame get() = GrayFrame(nv21, width, height)
 
@@ -63,13 +68,15 @@ class SubtitleReader(language: String = "en") : AutoCloseable {
     else TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
 
     companion object {
+        private val pool = RoiPool()
+
         /**
          * Karenin (Y düzlemi) bölgesini NV21 gri görüntüye kopyalar (en ve boy çift sayıya yuvarlanır). [reuse]: boyu
          * tutuyorsa dizileri yeniden kullanılır (artık kullanılmayan önceki kopya; bütün kare kopyası her turda yeni ~4 MB
          * ayırmasın).
          */
         fun copyRegion(frame: VideoFrame, region: CropRegion, reuse: RegionPixels? = null,
-                       maxPixels: Int = Int.MAX_VALUE, lumaOnly: Boolean = false): RegionPixels? {
+                       maxPixels: Int = Int.MAX_VALUE, lumaOnly: Boolean = false, pooled: Boolean = false): RegionPixels? {
             val started = System.nanoTime()
             val frameWidth = frame.width
             val frameHeight = frame.height
@@ -80,44 +87,54 @@ class SubtitleReader(language: String = "en") : AutoCloseable {
             val height = ((region.bottom - region.top) * frameHeight).toInt().coerceAtMost(frameHeight - top) and 1.inv()
             if (width < 16 || height < 16 || width.toLong() * height > maxPixels) return null
             // Yerel taraf arabelleği her karede yeniden yazar: konum ve sınır başkasının işini bozmasın diye kopya.
-            val out = reuse?.nv21?.takeIf { it.size == width * height * 3 / 2 }
-                ?: ByteArray(width * height * 3 / 2)
-            val copy = frame.copyLumaRegion
-            if (copy != null) {
-                if (!copy(left, top, width, height, out)) return null
-            } else {
-                val buffer = frame.buffer.duplicate()
-                val rowStride = frame.rowStride
-                if ((top + height - 1).toLong() * rowStride + left + width > buffer.limit()) return null
-                for (y in 0 until height) {
-                    buffer.position((top + y) * rowStride + left)
-                    buffer.get(out, y * width, width)
-                }
-            }
-            out.fill(128.toByte(), width * height)
-            var signature = 1125899906842597L
-            for (y in 0 until height step 8) {
-                for (x in 0 until width step 8) signature = 31 * signature + (out[y * width + x].toInt() and 0xf0)
-            }
-            // Renk düzlemleri ayrı tutulur (yazı tanıma gri okur; renk yalnız stil içindir).
-            val chroma = frame.chroma?.takeUnless { lumaOnly }?.let { planes ->
-                val cw = width / 2
-                val ch = height / 2
-                val result = reuse?.chroma?.takeIf { it.size == 2 * cw * ch } ?: ByteArray(2 * cw * ch)
-                val u = planes.u.duplicate()
-                val v = planes.v.duplicate()
-                val end = ((top / 2 + ch - 1) * planes.stride + left / 2 + cw).toLong()
-                if (end > u.capacity() || end > v.capacity()) null else {
-                    for (y in 0 until ch) {
-                        val at = (top / 2 + y) * planes.stride + left / 2
-                        u.position(at); u.get(result, y * cw, cw)
-                        v.position(at); v.get(result, cw * ch + y * cw, cw)
+            val lease = if (pooled && Alpha20.pool && lumaOnly && reuse == null)
+                pool.borrow(width * height * 3 / 2) else null
+            var transferred = false
+            try {
+                val out = lease?.data ?: reuse?.nv21?.takeIf { it.size == width * height * 3 / 2 }
+                    ?: ByteArray(width * height * 3 / 2)
+                val copy = frame.copyLumaRegion
+                if (copy != null) {
+                    if (!copy(left, top, width, height, out)) return null
+                } else {
+                    val buffer = frame.buffer.duplicate()
+                    val rowStride = frame.rowStride
+                    if ((top + height - 1).toLong() * rowStride + left + width > buffer.limit()) return null
+                    for (y in 0 until height) {
+                        buffer.position((top + y) * rowStride + left)
+                        buffer.get(out, y * width, width)
                     }
-                    result
                 }
+                out.fill(128.toByte(), width * height)
+                var signature = 1125899906842597L
+                for (y in 0 until height step 8) {
+                    for (x in 0 until width step 8) signature = 31 * signature + (out[y * width + x].toInt() and 0xf0)
+                }
+                // Renk düzlemleri ayrı tutulur (yazı tanıma gri okur; renk yalnız stil içindir).
+                val chroma = frame.chroma?.takeUnless { lumaOnly }?.let { planes ->
+                    val cw = width / 2
+                    val ch = height / 2
+                    val result = reuse?.chroma?.takeIf { it.size == 2 * cw * ch } ?: ByteArray(2 * cw * ch)
+                    val u = planes.u.duplicate()
+                    val v = planes.v.duplicate()
+                    val end = ((top / 2 + ch - 1) * planes.stride + left / 2 + cw).toLong()
+                    if (end > u.capacity() || end > v.capacity()) null else {
+                        for (y in 0 until ch) {
+                            val at = (top / 2 + y) * planes.stride + left / 2
+                            u.position(at); u.get(result, y * cw, cw)
+                            v.position(at); v.get(result, cw * ch + y * cw, cw)
+                        }
+                        result
+                    }
+                }
+                return RegionPixels(out, width, height, signature, chroma, left, top,
+                    frame.captureNanos + System.nanoTime() - started, frame.captureNanos).also {
+                        it.lease = lease
+                        transferred = true
+                    }
+            } finally {
+                if (!transferred) lease?.release()
             }
-            return RegionPixels(out, width, height, signature, chroma, left, top,
-                frame.captureNanos + System.nanoTime() - started, frame.captureNanos)
         }
     }
 
@@ -130,7 +147,24 @@ class SubtitleReader(language: String = "en") : AutoCloseable {
         val recognizeAt = System.nanoTime()
         timing?.invoke("ocr_input", (recognizeAt - inputAt) / 1_000_000)
         val text = try {
-            Tasks.await(recognizer.process(input), 5, TimeUnit.SECONDS)
+            val task = recognizer.process(input)
+            val lease = pixels.lease
+            val observed = java.util.concurrent.atomic.AtomicLong()
+            lease?.retainTask()
+            task.addOnCompleteListener(java.util.concurrent.Executor { it.run() }) {
+                observed.set(System.nanoTime())
+                lease?.release()
+            }
+            try {
+                Tasks.await(task, 5, TimeUnit.SECONDS)
+            } finally {
+                val returned = System.nanoTime()
+                val done = observed.get()
+                if (done > 0) {
+                    timing?.invoke("ocr_task_observed", (done - recognizeAt) / 1_000_000)
+                    timing?.invoke("ocr_await_resume", (returned - done).coerceAtLeast(0) / 1_000_000)
+                }
+            }
         } finally {
             timing?.invoke("ocr_recognizer", (System.nanoTime() - recognizeAt) / 1_000_000)
         }

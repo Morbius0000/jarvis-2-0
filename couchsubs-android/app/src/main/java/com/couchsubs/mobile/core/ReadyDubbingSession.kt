@@ -103,6 +103,11 @@ internal class ReadyDubbingSession(
         return prefixExists(candidate.key) || suffixExists(candidate.key)
     }
 
+    fun unknown() {
+        blanks = 0
+        fragments.reset()
+    }
+
     fun observe(reading: Reading, capturedAt: Long, fresh: Boolean, youtube: Boolean = false, trace: ReadyFrameProbe? = null) {
         val current = pack ?: return
         val matcher = resolver ?: return
