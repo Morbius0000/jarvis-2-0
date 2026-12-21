@@ -1,0 +1,66 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+name: Deliver verified Alpha 20 test APK
+
+on:
+  push:
+    branches: [alpha20-dubbing]
+    paths:
+      - .github/workflows/android-alpha20-delivery.yml
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  deliver:
+    if: github.ref == 'refs/heads/alpha20-dubbing'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check provenance of the successful test build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/50927884806" | jq -e '
+            .conclusion == "success" and .head_branch == "alpha20-dubbing"
+              and .head_sha == "99834c7180467a4ef64d56598a955ed10f76cd24"'
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/50927884806/artifacts" | jq -e '
+            any(.artifacts[]; .id == 17493098424 and
+              .digest == "sha256:5e3b1e664ee113c1827b1d188df6609e0c4030c4dbb8d7426bb895268c0fe0ac" and .expired == false)'
+      - uses: actions/download-artifact@v5
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50927884806
+          artifact-ids: 17493098424
+          path: alpha20-test-download
+      - uses: actions/download-artifact@v5
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50927884806
+          artifact-ids: 17493098396
+          path: ${{ runner.temp }}/alpha20-unit-tests
+      - name: Verify APK checksum and record test totals
+        run: |
+          (cd alpha20-test-download && sha256sum --strict --check SHA256SUMS)
+          python3 - "$RUNNER_TEMP/alpha20-unit-tests" > alpha20-test-download/unit-tests.txt <<'PY'
+          from pathlib import Path
+          import sys
+          import xml.etree.ElementTree as ET
+
+          suites = [ET.parse(file).getroot() for file in Path(sys.argv[1]).rglob("TEST-*.xml")]
+          if not suites:
+              raise SystemExit("No Android unit test results found")
+          totals = {key: sum(int(suite.get(key, 0)) for suite in suites)
+                    for key in ("tests", "skipped", "failures", "errors")}
+          if totals["failures"] or totals["errors"]:
+              raise SystemExit(totals)
+          for key, total in totals.items():
+              print(f"{key}={total}")
+          PY
+      - name: Publish files to the Alpha 20 development branch
+        run: |
+          git add -- alpha20-test-download
+          git -c user.name=github-actions -c user.email=41898282+github-actions[bot]@users.noreply.github.com \
+            commit -m "Attach the verified Alpha 20 ARM64 test APK"
+          git push origin HEAD:refs/heads/alpha20-dubbing

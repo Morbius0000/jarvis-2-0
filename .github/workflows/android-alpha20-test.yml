@@ -4,6 +4,7 @@ name: Android Alpha 20 ARM64 test
 on:
   push:
     branches: [alpha20-dubbing]
+    paths-ignore: [".github/workflows/android-alpha20-delivery.yml"]
   workflow_dispatch:
 
 permissions:
@@ -11,7 +12,7 @@ permissions:
 
 jobs:
   build:
-    if: github.ref == 'refs/heads/alpha20-dubbing'
+    if: github.ref == 'refs/heads/alpha20-dubbing' && github.event.head_commit.message != 'Enable Alpha 20 test APK download'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
