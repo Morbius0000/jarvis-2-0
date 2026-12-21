@@ -14,6 +14,7 @@ import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.util.Log
 import com.couchsubs.mobile.Services
+import com.couchsubs.mobile.core.DubEvents
 import com.couchsubs.mobile.core.DubPolicy
 import com.couchsubs.mobile.core.Alpha20
 import com.couchsubs.mobile.core.ProfessionalVoice
@@ -79,7 +80,6 @@ class PhoneDubber(context: Context, provider: ProfessionalVoiceProvider? = null)
 
     internal fun readyVersion(): Long = readyVersion.get()
     fun liveQueueDepth(): Pair<Int, Int> = voiceWorker.queue.size to voicePlayer.queue.size
-    private val speechIds = java.util.concurrent.atomic.AtomicLong()
     private val beyondCeiling = java.util.concurrent.ConcurrentHashMap.newKeySet<Long>()
     private val pendingSpeech = java.util.concurrent.ConcurrentHashMap<Long, Long>()
     fun pendingSpeechMs(): Long = pendingSpeech.values.sum()
@@ -212,10 +212,16 @@ class PhoneDubber(context: Context, provider: ProfessionalVoiceProvider? = null)
     internal fun enqueueReady(asset: ReadyAsset, capturedAt: Long, stillCurrent: () -> Boolean,
                               load: () -> ByteArray, onInvalidMedia: () -> Unit,
                               onPlayed: () -> Unit = {}, onPlaybackFailed: () -> Unit = {}, onStale: () -> Unit = {},
-                              trace: ReadyAudioTrace? = null): Boolean = synchronized(admissionLock) {
+                              trace: ReadyAudioTrace? = null, onFull: () -> Unit = {}): Boolean = synchronized(admissionLock) {
         if (!stillCurrent()) return false
         val number = generation.get()
-        val speechId = speechIds.incrementAndGet()
+        val speechId = DubEvents.next()
+        val loadMs = pendingSpeechMs()
+        DubEvents.log("audio_debt_estimate", trace?.turn ?: speechId, ms = loadMs)
+        readyCadenceMs?.let { gap ->
+            DubEvents.log("overrun_estimate", trace?.turn ?: speechId,
+                ms = (loadMs + asset.samples * 1000L / asset.rate - gap).coerceAtLeast(0))
+        }
         pendingSpeech[speechId] = asset.samples * 1000L / asset.rate
         val queuedAt = System.nanoTime()
         val job = ReadyJob(trace)
@@ -311,6 +317,7 @@ class PhoneDubber(context: Context, provider: ProfessionalVoiceProvider? = null)
             observeArrival(capturedAt)
             true
         } catch (_: RejectedExecutionException) {
+            if (!voicePlayer.isShutdown && stillCurrent()) onFull()
             readyJobs.remove(speechId)
             readyPreparation.discard(prepared)
             pendingSpeech.remove(speechId)
@@ -381,7 +388,8 @@ class PhoneDubber(context: Context, provider: ProfessionalVoiceProvider? = null)
                 continue
             }
             val queuedAt = System.nanoTime()
-            val speechId = speechIds.incrementAndGet()
+            val speechId = DubEvents.next()
+            DubEvents.log("voice_offered", speechId)
             // Rough estimate until finalized PCM supplies the actual duration.
             pendingSpeech[speechId] = (request.text.length * 65L).coerceIn(350L, 30_000L)
             try {
@@ -416,6 +424,7 @@ class PhoneDubber(context: Context, provider: ProfessionalVoiceProvider? = null)
                             try {
                                 val playbackQueuedAt = System.nanoTime()
                                 voicePlayer.execute {
+                                    DubEvents.log("voice_wait", speechId, ms = (System.nanoTime() - playbackQueuedAt) / 1_000_000)
                                     latency.add("oynatma kuyruğu", System.nanoTime() - playbackQueuedAt)
                                     try {
                                         if (!active()) liveStats.skip("Oturum değişti.")
@@ -425,7 +434,10 @@ class PhoneDubber(context: Context, provider: ProfessionalVoiceProvider? = null)
                                             liveStats.skip("Hazır konuşmanın oynatma sırası geçti.")
                                         } else if (age() >= LiveDubbingPolicy.MAX_PLAYBACK_AGE_MS)
                                             liveStats.skip("Replik oynatma sırasındayken güncelliğini yitirdi.")
-                                        else if (task()) liveStats.played()
+                                        else if (task()) {
+                                            DubEvents.log("voice_completed", speechId)
+                                            liveStats.played()
+                                        }
                                         else {
                                             if (active()) liveStats.recordVoiceIssue(com.couchsubs.mobile.core.VoiceIssue.PLAYBACK)
                                             liveStats.fail("Ses oynatma tamamlanmadı veya oturum durdu.")
@@ -445,6 +457,7 @@ class PhoneDubber(context: Context, provider: ProfessionalVoiceProvider? = null)
                         fun maySubmit() = active() && !LiveDubbingPolicy.expired(age()) &&
                             (hybridVersion == null || (readyVersion.get() == hybridVersion &&
                                 !ReadyPlaybackFence.expired(monotonicClock(), enqueuedAt)))
+                        val preparationNs = System.nanoTime()
                         val wav = try {
                             val cached = latency.measure("WAV RAM eşleşmesi") { preloaded.get(request) }
                             if (cached != null) {
@@ -462,6 +475,7 @@ class PhoneDubber(context: Context, provider: ProfessionalVoiceProvider? = null)
                             liveStats.fail("Ses hazırlama işlemi hata verdi.")
                             return@execute
                         }
+                        DubEvents.log("voice_prepare", speechId, ms = (System.nanoTime() - preparationNs) / 1_000_000)
                         stream?.finish(wav != null)
                         if (wav == null) {
                             if (!active()) liveStats.skip("Oturum değişti.")

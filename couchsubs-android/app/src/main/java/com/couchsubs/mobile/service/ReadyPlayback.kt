@@ -104,7 +104,7 @@ internal class ReadyPlayback(
             onInvalidMedia = { if(current()) failed("media"); store.mediaFailed(pack) },
             onPlayed = { if(current()) { ReadyDiagnostics.cue("completed", hit.cue.id, hit.cue.order, capturedAt); played(hit) } },
             onPlaybackFailed = { if(current()) failed("playback") },
-            onStale = { if (current()) failed("stale") }, trace = trace)
+            onStale = { if (current()) failed("stale") }, trace = trace, onFull = { frame?.full = true })
         if (!admitted) {
             if(current()) failed("queue")
             Log.w(TAG, "Ready cue rejected: id=${hit.cue.id} order=${hit.cue.order}")

@@ -1674,7 +1674,7 @@ class TranslationService : Service() {
                 val sample = buffered?.sample
                 if (sample != null) offerRapidFrame()
                 (sample?.value ?: SubtitleReader.copyRegion(frame, area, lumaOnly = packMode))?.let { pixels ->
-                    val trace = if (packMode) readyDiagnostics.frame(sample?.capturedAt ?: capturedAt) else null
+                    val trace = if (packMode || (settings.dubbingEnabled && com.couchsubs.mobile.core.Alpha20.events)) readyDiagnostics.frame(sample?.capturedAt ?: capturedAt) else null
                     if (trace != null) {
                         val nextEligible = maxOf(readyLast?.plus(readyInterval) ?: callbackAt, readyWorkerFinishedAt ?: callbackAt)
                         trace.stage("frame_wait", callbackAt - nextEligible)
@@ -1682,7 +1682,7 @@ class TranslationService : Service() {
                         trace.stage("buffer_first_seen_age", callbackAt - trace.firstSeenAt)
                         trace.stage("source_capture", pixels.sourceCaptureNanos / 1_000_000)
                         trace.stage("roi_copy", (pixels.captureNanos - pixels.sourceCaptureNanos) / 1_000_000)
-                        lastReadyReadAt = callbackAt
+                        if (packMode) lastReadyReadAt = callbackAt
                     }
                     lastRead = now
                     reading.set(true)
@@ -2493,7 +2493,12 @@ class TranslationService : Service() {
                 (engine == EngineChoice.LOCAL || settings.paidTranslationEnabled)) online ?: free else free
 
             override fun translate(text: String): String =
-                if (settings.nativeTurkishDubbing) text else current().translate(text)
+                if (settings.nativeTurkishDubbing) text else {
+                    val start = System.nanoTime()
+                    try { current().translate(text) } finally {
+                        com.couchsubs.mobile.core.DubEvents.log("translation", ms = (System.nanoTime() - start) / 1_000_000)
+                    }
+                }
 
             override fun translateAll(texts: List<String>): List<String> =
                 if (settings.nativeTurkishDubbing) texts else current().translateAll(texts)

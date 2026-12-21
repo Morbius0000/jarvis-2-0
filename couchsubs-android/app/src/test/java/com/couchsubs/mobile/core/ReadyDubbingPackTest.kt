@@ -59,6 +59,35 @@ class ReadyDubbingPackTest {
             }
         }
     }
+    @Test fun localCapacityRetryNeedsFreshEvidenceAndCannotRepeat() = temporary { dir ->
+        val pack = ReadyDubbingPack.install(synthetic(dir), File(dir, "packs"))
+        for (succeed in listOf(true, false)) {
+            val times = mutableListOf<Long>()
+            val session = ReadyDubbingSession({}, { _, _, _, _ -> error("unused") },
+                { _, _, _ -> error("live") }, timedAdmit = { _, _, _, at, frame, _, _, _ ->
+                    times.add(at)
+                    frame!!.full = times.size == 1 || !succeed
+                    !frame.full
+                })
+            session.select(pack, false)
+            val reading = Reading(listOf(TextLine(pack.cues[1].english, confidence = .99f)))
+            for (at in listOf(10L, 10L, 20L, 30L, 40L)) {
+                session.observe(reading, at, true, trace = ReadyDiagnostics.frame(at))
+            }
+            assertEquals(listOf(10L, 10L), times)
+        }
+    }
+
+    @Test fun budgetChangesOnlySpeechScope() {
+        assertEquals("custom", DubPolicy.instruction("custom", 2000, 900))
+        val instruction = DubPolicy.dialogue("Mira") { DubPolicy.instruction("custom", 2000, 900)!! }
+        assertTrue(instruction.contains("1000 ms") && instruction.contains("Mira"))
+        assertNull(DubPolicy.instruction(null, 2000, 0))
+        assertEquals(1000L, DubPolicy.remaining(2000, 48000, 48000, 1f))
+        assertEquals(1.08f, DubPolicy.speed(1.4f, 100, true), .001f)
+        assertEquals(1.2f, DubPolicy.speed(1.2f, 120, false), .001f)
+    }
+
     @Test fun virtualGroupKeepsLocalAssetsNamespacesAndConservativeSelection() = temporary { dir ->
         val root = File(dir,"packs")
         val a = ReadyDubbingPack.install(synthetic(dir), root)

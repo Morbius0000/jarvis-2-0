@@ -21,6 +21,9 @@ internal class ReadyDubbingSession(
         fun matches(turn: Turn): Boolean = key == turn.key &&
             (speaker == null || turn.speaker == null ||
                 ReadyDubbingResolver.normalize(speaker.orEmpty()) == ReadyDubbingResolver.normalize(turn.speaker))
+        val id = DubEvents.next()
+        var retry: String? = null
+        var retryEpoch = -1L
         var terminal = false
         var observations = 0
         var lastDecision: String? = null
@@ -161,6 +164,17 @@ internal class ReadyDubbingSession(
         for ((index, turn) in turns.withIndex()) {
             val event = active[index]
             if (event.terminal) continue
+            trace?.turn = event.id
+            trace?.full = false
+            if (event.firstAt == null) DubEvents.log("detected", event.id, trace?.id ?: 0)
+            if (event.retry != null) {
+                if (event.retryEpoch != epoch || ReadyPlaybackFence.expired(capturedAt, event.firstAt!!)) {
+                    event.terminal = true
+                    DubEvents.log("retry_expired", event.id)
+                    continue
+                }
+                if (!independent) continue
+            }
             if (turn.speaker != null) event.speaker = turn.speaker
             if (independent) {
                 event.observations++
@@ -246,10 +260,14 @@ internal class ReadyDubbingSession(
             }
             if (resolution == ReadyResolution.Miss) note("no_candidate_in_context")
             mark(resolution)
+            if (event.retry != null && (resolution !is ReadyResolution.Hit ||
+                    resolution.cue.id != event.retry || !resolution.cue.hasWav || epoch != event.retryEpoch)) continue
             when (resolution) {
                 is ReadyResolution.Hit -> {
                     ReadyDiagnostics.cue("matched", resolution.cue.id, resolution.cue.order, capturedAt)
-                    val accepted = timedAdmit?.invoke(current, resolution, epoch, capturedAt, trace,
+                    DubEvents.log("verified", event.id, trace?.id ?: 0)
+                    val admissionTime = if (event.retry == null) capturedAt else firstAt
+                    val accepted = timedAdmit?.invoke(current, resolution, epoch, admissionTime, trace,
                         firstAt, (capturedAt - (event.firstIndependentAt ?: capturedAt)).coerceAtLeast(0),
                         (System.nanoTime() - matchStarted) / 1_000_000)
                         ?: admit(current, resolution, epoch, capturedAt)
@@ -258,6 +276,14 @@ internal class ReadyDubbingSession(
                         anchor = resolution.cue
                         disappeared = false
                     }
+                    if (!accepted && Alpha20.retryLocal && event.retry == null &&
+                        resolution.cue.hasWav && trace?.full == true) {
+                        event.retry = resolution.cue.id
+                        event.retryEpoch = epoch
+                        DubEvents.log("capacity_retry_pending", event.id, trace.id)
+                        return // Preserve order when two turns share the same frame.
+                    }
+                    if (!accepted) DubEvents.log("rejected", event.id)
                     event.terminal = true
                 }
                 ReadyResolution.Miss -> {

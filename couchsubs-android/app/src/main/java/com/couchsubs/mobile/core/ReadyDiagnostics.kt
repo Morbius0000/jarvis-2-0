@@ -63,9 +63,10 @@ internal object ReadyDiagnostics {
 
     @Synchronized fun audio(cueId: String, order: Int, firstAt: Long, frame: ReadyFrameProbe?) =
         ReadyAudioTrace(++serial, reportEpoch, cueId.takeIf(safeId::matches) ?: "-", order,
-            firstAt, frame?.id, frame?.snapshot().orEmpty())
+            firstAt, frame?.id, frame?.snapshot().orEmpty(), frame?.turn ?: 0)
 
     private fun trace(audio: ReadyAudioTrace, event: String, value: Long? = null) {
+        DubEvents.log(event, audio.turn, audio.frameId ?: 0, value ?: 0)
         if (traceEvents.size == 512) traceEvents.removeFirst()
         val details = if (event == "queued") " ${audio.frameStages}" else ""
         traceEvents.addLast("turn=${audio.token} cue=${audio.cueId} order=${audio.order} frame=${audio.frameId ?: "-"} " +

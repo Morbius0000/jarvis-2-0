@@ -18,6 +18,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
+import androidx.compose.runtime.rememberCoroutineScope
+import com.couchsubs.mobile.core.DubEvents
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -40,6 +45,21 @@ internal fun youtubePlayerIntent(link: String, player: String): Intent =
 @Composable
 internal fun YoutubeScreen(status: LiveStatus, onBack: () -> Unit, onVoiceSettings: () -> Unit) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val exportTiming = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/x-ndjson")
+    ) { target ->
+        if (target != null) scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    requireNotNull(context.contentResolver.openOutputStream(target, "wt"))
+                        .bufferedWriter().use { DubEvents.export(it) }
+                }
+            }
+            android.widget.Toast.makeText(context, if (result.isSuccess) "JSONL kaydedildi" else "Kayıt başarısız",
+                android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
     var url by rememberSaveable { mutableStateOf("") }
     var player by rememberSaveable { mutableStateOf("com.google.android.youtube") }
     val cropPreferences = remember(context) { YoutubeCropPreferences(context) }
@@ -181,6 +201,9 @@ internal fun YoutubeScreen(status: LiveStatus, onBack: () -> Unit, onVoiceSettin
                 SecondaryButton(stringResource(R.string.youtube_pause), Modifier.fillMaxWidth()) { TranslationService.pauseYoutube(true) }
             }
             SecondaryButton(stringResource(R.string.stop), Modifier.fillMaxWidth()) { TranslationService.stop(context) }
+        }
+        SecondaryButton("PS5 / YouTube zamanlamasını kaydet (JSONL)", Modifier.fillMaxWidth()) {
+            exportTiming.launch("jarvis-alpha20-${System.currentTimeMillis()}.jsonl")
         }
         SecondaryButton(stringResource(R.string.youtube_acceptance_show), Modifier.fillMaxWidth()) {
             acceptance = com.couchsubs.mobile.core.ReadyDiagnostics.report()
