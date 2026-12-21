@@ -1492,13 +1492,17 @@ class SubtitlePipeline(
             if (turns.size > 1) {
                 voices = turns.map { turn ->
                     turn.speaker?.let(translator::noteSpeaker)
-                    turn.copy(turkish = translator.translate(turn.turkish))
+                    turn.copy(turkish = DubPolicy.dialogue(turn.speaker) { translator.translate(turn.turkish) })
                 }
                 voices.joinToString("\n") { turn ->
                     if (turn.speaker != null) "${turn.speaker}: ${turn.turkish}"
                     else if (turn.newTurn) "- ${turn.turkish}" else turn.turkish
                 }
-            } else LateReply.translate(input, request.replyAt) { translator.translate(it) }
+            } else LateReply.translate(input, request.replyAt) { text ->
+                if (request.liveSpeech) DubPolicy.dialogue(request.prefix?.name ?: turns.singleOrNull()?.speaker) {
+                    translator.translate(text)
+                } else translator.translate(text)
+            }
         } catch (error: Exception) {
             TranslationProbe.current = null
             synchronized(lock) {

@@ -14,6 +14,8 @@ import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.util.Log
 import com.couchsubs.mobile.Services
+import com.couchsubs.mobile.core.DubPolicy
+import com.couchsubs.mobile.core.Alpha20
 import com.couchsubs.mobile.core.ProfessionalVoice
 import com.couchsubs.mobile.core.LivePcmBuffer
 import com.couchsubs.mobile.core.ReadyDiagnostics
@@ -86,6 +88,9 @@ class PhoneDubber(context: Context, provider: ProfessionalVoiceProvider? = null)
     @Volatile private var cadenceMs: Long? = null
     @Volatile private var readyCadenceMs: Long? = null
 
+    internal fun dialogueInstruction(original: String?): String? =
+        DubPolicy.instruction(original, readyCadenceMs ?: cadenceMs, pendingSpeechMs())
+
     private fun adaptiveSpeed(id: Long?, remainingMs: Long, canAccelerate: Boolean = true, readyClip: Boolean = false): Float {
         val queued = pendingSpeech.entries.sumOf { if (it.key == id) 0L else it.value }
         val cadence = if (readyClip) readyCadenceMs else cadenceMs
@@ -95,8 +100,9 @@ class PhoneDubber(context: Context, provider: ProfessionalVoiceProvider? = null)
             LiveDubbingPolicy.requiredSpeed(cadence, remainingMs, queued) > ceiling / 100f && beyondCeiling.add(id)) {
             liveStats.recordVoiceIssue(com.couchsubs.mobile.core.VoiceIssue.BEHIND_CEILING)
         }
-        return LiveDubbingPolicy.timedSpeed(Services.settings.professionalPlaybackPercent,
+        val speed = LiveDubbingPolicy.timedSpeed(Services.settings.professionalPlaybackPercent,
             ceiling, adaptive, cadence, remainingMs, queued, canAccelerate)
+        return DubPolicy.speed(speed, Services.settings.professionalPlaybackPercent, adaptive)
     }
     private val generation = AtomicInteger()
     private val playerLock = Any()
@@ -612,6 +618,11 @@ class PhoneDubber(context: Context, provider: ProfessionalVoiceProvider? = null)
                 val playedFrames = audio.playbackHeadPosition.toLong() and 0xffffffffL
                 val receivedMs = state.size * 1000L / (rate * 2)
                 val remainingMs = (receivedMs - playedFrames * 1000L / rate).coerceAtLeast(0)
+                if (Alpha20.timing && state.finished) {
+                    pendingSpeech.computeIfPresent(speechId) { _, _ ->
+                        DubPolicy.remaining(receivedMs, playedFrames, rate, actualSpeed)
+                    }
+                }
                 val requested = adaptiveSpeed(speechId, remainingMs, state.finished, readyClip = ready)
                 if (kotlin.math.abs(requested - actualSpeed) < if (initial) .01f else .05f) return
                 runCatching {

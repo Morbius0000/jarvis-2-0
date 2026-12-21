@@ -130,7 +130,7 @@ internal class ReadyPlayback(
         return try {
             translations.execute {
                 if (!current() || !safe() || !current() || !phone.canSendHybrid(line, approvedVoice)) return@execute
-                val text = runCatching { engine.translate(line.english) }.getOrNull()?.trim().orEmpty()
+                val text = runCatching { com.couchsubs.mobile.core.DubPolicy.dialogue(line.speaker) { engine.translate(line.english) } }.getOrNull()?.trim().orEmpty()
                 if (text.isEmpty() || !current()) return@execute
                 val output = line.copy(turkish = text)
                 phone.speakReadyText(output, approvedVoice, capturedAt, version, ::current)

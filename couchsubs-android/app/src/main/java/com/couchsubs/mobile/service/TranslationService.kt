@@ -2528,7 +2528,7 @@ class TranslationService : Service() {
             val server = settings.localAiServer ?: return null
             val model = AiModel(server.model, server.model)
             return AiTranslator(AiProvider.LOCAL, settings.apiKey(engine).orEmpty(), model, free, cache = cache(server.engineId),
-                playedGame = { PlayedGame.sense.current?.name }, instruction = { settings.aiInstruction }, server = server,
+                playedGame = { PlayedGame.sense.current?.name }, instruction = { Services.dubber.dialogueInstruction(settings.aiInstruction) }, server = server,
                 glossary = glossaryInUse)
         }
         val key = settings.apiKey(engine)?.takeIf { it.isNotBlank() } ?: return null
@@ -2553,7 +2553,7 @@ class TranslationService : Service() {
                 val model = AiModel.selected(aiModels()[provider.id].orEmpty(), settings.aiModel(provider)) ?: return null
                 AiTranslator(provider, key, model, free, http = guardedHttp, cache = cache(AiTranslator.engineId(provider, model)),
                     // Kararlı oyun (GameSense.current), son eşleşen paket değil: tek satır adı başka oyuna geçirmez (#27).
-                    playedGame = { PlayedGame.sense.current?.name }, instruction = { settings.aiInstruction },
+                    playedGame = { PlayedGame.sense.current?.name }, instruction = { Services.dubber.dialogueInstruction(settings.aiInstruction) },
                     paidTier = provider == AiProvider.GEMINI && settings.geminiPaidTier,
                     // Altyazı, ek alan ve ekran çevirmenleri kota beklemesini paylaşır (CS-5KWE5M).
                     quotaHold = com.couchsubs.mobile.translation.QuotaHold.shared(provider, key),

@@ -326,14 +326,20 @@ internal class ReadyPcmCache(private val maxBytes: Int = 2 * 1024 * 1024) {
     @Synchronized fun read(generation:Long,id:String,render:String):ByteArray? =
         if(epoch==generation && packId==id) entries[render]?.copyOf() else null
     fun warm(generation:Long,pack:ReadyDubbingPack,predictions:List<String>,load:(String)->ByteArray=pack::pcm){
-        val ticket=synchronized(this){ if(epoch!=generation || packId!=pack.id)return; entries=emptyMap(); ++request }
+        val previous: Map<String, ByteArray>
+        val ticket = synchronized(this) {
+            if (epoch != generation || packId != pack.id) return
+            previous = if (Alpha20.preload) entries else emptyMap()
+            entries = emptyMap()
+            ++request
+        }
         val loaded=linkedMapOf<String,ByteArray>()
         var remaining=maxBytes
         for(key in predictions.distinct().take(3)){
             if(synchronized(this){ticket!=request})return
             val a=pack.assets[key] ?: continue
             if(a.samples > remaining/2)continue
-            val pcm=try { load(key) } catch (_:Exception){continue}
+            val pcm=try { previous[key] ?: load(key) } catch (_:Exception){continue}
             if(pcm.size==a.samples*2 && pcm.size<=remaining){loaded[key]=pcm;remaining-=pcm.size}
         }
         synchronized(this) {
