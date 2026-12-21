@@ -73,7 +73,9 @@ class PhoneDubber(context: Context, provider: ProfessionalVoiceProvider? = null)
     private val readyVersion = java.util.concurrent.atomic.AtomicLong()
     private val readyFence = ReadyPlaybackFence()
     private val readyPreparation = ReadyPreparationLane()
-    private val readyWarm = ReadyWarmSlot<AudioTrack>(monotonicClock, { runCatching { it.release() } }, 2_500)
+    private data class IdleTrack(val audio: AudioTrack, val tail: Long, val route: Int?)
+    private val readyWarm = ReadyWarmSlot<IdleTrack>(monotonicClock,
+        { runCatching { it.audio.release() } }, 2_500)
     private val warmExpiry = android.os.Handler(android.os.Looper.getMainLooper())
     private fun outputStamp(manager: AudioManager): String =
         manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).map { "${it.type}:${it.id}" }.sorted().joinToString(",")
@@ -571,6 +573,62 @@ class PhoneDubber(context: Context, provider: ProfessionalVoiceProvider? = null)
         server?.stopSpeech()
     }
 
+    private fun openTrack(rate: Int, bufferBytes: Int): AudioTrack = AudioTrack.Builder()
+                .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+                .setAudioFormat(AudioFormat.Builder().setSampleRate(rate)
+                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO).setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
+                .setBufferSizeInBytes(bufferBytes)
+                .setTransferMode(AudioTrack.MODE_STREAM).build()
+
+    private fun bufferSize(rate: Int): Int {
+        val minimum = AudioTrack.getMinBufferSize(rate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
+        check(minimum > 0)
+        return maxOf((minimum * 3 / 2 + 3) and -2, 4096)
+    }
+
+    // Only silence, on the existing player. Never read a pack or start a provider here.
+    internal fun primeReady(rate: Int) {
+        if (!Alpha20.prime || !Alpha20.continuous || !Services.settings.experimentalReadyWarmAudio) return
+        val number = generation.get()
+        try {
+            voicePlayer.execute {
+                if (number != generation.get() || pendingSpeech.isNotEmpty()) return@execute
+                val manager = appContext.getSystemService(AudioManager::class.java) ?: return@execute
+                var temporary: AudioTrack? = null
+                try {
+                    val bytes = bufferSize(rate)
+                    val stamp = outputStamp(manager)
+                    val audio = openTrack(rate, bytes)
+                    temporary = audio
+                    if (android.os.Build.VERSION.SDK_INT >= 31) audio.setStartThresholdInFrames(1)
+                    val silence = ShortArray(minOf(rate / 50, bytes / 2))
+                    val n = audio.write(silence, 0, silence.size, AudioTrack.WRITE_NON_BLOCKING)
+                    if (n <= 0 || number != generation.get()) return@execute
+                    audio.play()
+                    val route = audio.routedDevice ?: return@execute
+                    DubEvents.log("prime_route_" + route.type)
+                    if (route.type != AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) return@execute
+                    synchronized(playerLock) {
+                        if (number == generation.get() && stamp == outputStamp(manager) &&
+                            Services.settings.experimentalReadyWarmAudio) {
+                            val idle = IdleTrack(audio, n.toLong(), route.id)
+                            val token = readyWarm.keep("$number:$rate:$bytes:$stamp", idle)
+                            temporary = null
+                            warmExpiry.postDelayed({ readyWarm.expire(token) }, 2_500L)
+                        }
+                    }
+                } catch (_: Exception) {
+                    DubEvents.log("prime_failed")
+                } finally {
+                    temporary?.release()
+                }
+            }
+        } catch (_: RejectedExecutionException) {
+            DubEvents.log("prime_skipped")
+        }
+    }
+
     /** Runs on the existing serial playback worker, never on the WebSocket callback thread. */
     private fun playLivePcm(number: Int, stream: LivePcmBuffer, started: Long, enqueuedAt: Long,
                             speechId: Long, rate: Int = VoiceArchive.RATE, ready: Boolean = false,
@@ -581,6 +639,8 @@ class PhoneDubber(context: Context, provider: ProfessionalVoiceProvider? = null)
         var warmManager: AudioManager? = null
         var warmStamp: String? = null
         var finishingOnSpeaker = false
+        var tail = 0L
+        var routeId: Int? = null
         try {
             // A small prebuffer reduces underruns; don't delay very short completed lines.
             while (active()) {
@@ -591,31 +651,28 @@ class PhoneDubber(context: Context, provider: ProfessionalVoiceProvider? = null)
                 Thread.sleep(10)
             }
             if (!active() || stream.state().failed) return false
-            val minimum = AudioTrack.getMinBufferSize(rate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
-            check(minimum > 0)
-            val bufferBytes = maxOf((minimum * 3 / 2 + 3) and -2, 4096)
+            val bufferBytes = bufferSize(rate)
             val openAt = System.nanoTime()
             warmManager = if (ready && Services.settings.experimentalReadyWarmAudio)
                 appContext.getSystemService(AudioManager::class.java) else null
             warmStamp = warmManager?.let { manager -> runCatching { outputStamp(manager) }.getOrNull() }
             warmKey = warmStamp?.let { stamp -> "$number:$rate:$bufferBytes:$stamp" }
             val reused = warmKey?.let { key -> synchronized(playerLock) { if (active()) readyWarm.take(key) else null } }
-            val audio = reused ?: AudioTrack.Builder()
-                .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
-                .setAudioFormat(AudioFormat.Builder().setSampleRate(rate)
-                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO).setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
-                .setBufferSizeInBytes(bufferBytes)
-                .setTransferMode(AudioTrack.MODE_STREAM).build()
+            val usable = reused?.takeIf {
+                it.route == null || it.route == runCatching { it.audio.routedDevice?.id }.getOrNull()
+            }
+            if (usable == null) reused?.audio?.release()
+            val audio = usable?.audio ?: openTrack(rate, bufferBytes)
+            val base = usable?.tail ?: 0L
             track = audio
             if (ready) {
-                ReadyDiagnostics.count(if (reused == null) "track_cold" else "track_warm")
-                val stage = if (reused == null) "track_open_cold" else "track_open_warm"
+                ReadyDiagnostics.count(if (usable == null) "track_cold" else "track_warm")
+                val stage = if (usable == null) "track_open_cold" else "track_open_warm"
                 val ms = (System.nanoTime() - openAt) / 1_000_000
                 if (trace == null) ReadyDiagnostics.record(stage, ms) else ReadyDiagnostics.stage(trace, stage, ms)
             }
             check(audio.state == AudioTrack.STATE_INITIALIZED)
-            if (android.os.Build.VERSION.SDK_INT >= 31) runCatching {
+            if (base == 0L && android.os.Build.VERSION.SDK_INT >= 31) runCatching {
                 audio.setStartThresholdInFrames(minOf(audio.bufferSizeInFrames, LIVE_PREBUFFER_BYTES / 2,
                     if (ready) stream.state().size / 2 else Int.MAX_VALUE))
             }
@@ -629,7 +686,7 @@ class PhoneDubber(context: Context, provider: ProfessionalVoiceProvider? = null)
                 val speedCheckMs = if (ready) 200 else 750
                 if (!speedSupported || (!initial && now - lastSpeedCheck < speedCheckMs)) return
                 lastSpeedCheck = now
-                val playedFrames = audio.playbackHeadPosition.toLong() and 0xffffffffL
+                val playedFrames = ((audio.playbackHeadPosition.toLong() and 0xffffffffL) - base).coerceAtLeast(0)
                 val receivedMs = state.size * 1000L / (rate * 2)
                 val remainingMs = (receivedMs - playedFrames * 1000L / rate).coerceAtLeast(0)
                 if (Alpha20.timing && state.finished) {
@@ -654,7 +711,7 @@ class PhoneDubber(context: Context, provider: ProfessionalVoiceProvider? = null)
             var startedTrackNs = Long.MAX_VALUE
             val timestamp = AudioTimestamp()
             fun observeOutput() {
-                if (!firstOutput && audio.getTimestamp(timestamp) && timestamp.framePosition > 0 && timestamp.nanoTime >= startedTrackNs) {
+                if (!firstOutput && audio.getTimestamp(timestamp) && timestamp.framePosition > base && timestamp.nanoTime >= startedTrackNs) {
                     val observed = System.nanoTime() - timestamp.nanoTime
                     if (observed >= 0) {
                         latency.add(if (ready) "Hazır PCM ilk kare çıkış zaman damgası" else "PCM ilk kare çıkış zaman damgası", (monotonicClock() - enqueuedAt) * 1_000_000 - observed)
@@ -702,7 +759,12 @@ class PhoneDubber(context: Context, provider: ProfessionalVoiceProvider? = null)
                         synchronized(playerLock) {
                             if (!active()) return false
                             startedTrackNs = System.nanoTime()
-                            audio.play()
+                            if (audio.playState != AudioTrack.PLAYSTATE_PLAYING) audio.play()
+                            val route = audio.routedDevice
+                            routeId = route?.id
+                            DubEvents.log("route_" + (route?.type ?: -1), trace?.turn ?: speechId)
+                            DubEvents.log(if (ready) "ready_play_request" else "live_play_request",
+                                trace?.turn ?: speechId, ms = monotonicClock() - enqueuedAt)
                             if (ready) readyFence.mark(number, enqueuedAt)
                         }
                         if (ready) {
@@ -720,12 +782,21 @@ class PhoneDubber(context: Context, provider: ProfessionalVoiceProvider? = null)
                     }
                 }
             }
+            val contentEnd = base + offset / 2L
+            tail = contentEnd
+            if (playing && active() && warmKey != null && Alpha20.continuous &&
+                audio.routedDevice?.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) {
+                // A short nonblocking guard protects the final speech samples. Account only accepted frames.
+                val guard = ShortArray(rate / 50)
+                val written = audio.write(guard, 0, guard.size, AudioTrack.WRITE_NON_BLOCKING)
+                if (written > 0) tail += written
+            }
             // Drain the hardware buffer before releasing it, without blocking stop indefinitely.
             val drainAt = System.nanoTime()
             if (playing && active() && !stream.state().failed) {
                 val deadline = android.os.SystemClock.elapsedRealtime() + maxOf(2000L, bufferBytes * 1000L / (rate * 2) + 1000L)
                 while (active() && !stream.state().failed &&
-                    (audio.playbackHeadPosition.toLong() and 0xffffffffL) < offset / 2L &&
+                    (audio.playbackHeadPosition.toLong() and 0xffffffffL) < contentEnd &&
                     android.os.SystemClock.elapsedRealtime() < deadline) {
                     observeOutput()
                     Thread.sleep(5)
@@ -733,7 +804,7 @@ class PhoneDubber(context: Context, provider: ProfessionalVoiceProvider? = null)
                 observeOutput()
             }
             val completed = playing && active() && !stream.state().failed &&
-                (audio.playbackHeadPosition.toLong() and 0xffffffffL) >= offset / 2L
+                (audio.playbackHeadPosition.toLong() and 0xffffffffL) >= contentEnd
             if (playing) ReadyDiagnostics.stage(trace, "pcm_drain", (System.nanoTime() - drainAt) / 1_000_000)
             finishingOnSpeaker = completed && warmKey != null &&
                 runCatching { audio.routedDevice?.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }.getOrDefault(false)
@@ -744,11 +815,14 @@ class PhoneDubber(context: Context, provider: ProfessionalVoiceProvider? = null)
         } finally {
             track?.let { audio ->
                 val reset = runCatching {
-                    audio.pause()
-                    audio.flush()
+                    if (!Alpha20.continuous || !finishingOnSpeaker) {
+                        audio.pause()
+                        audio.flush()
+                    }
                     if (!finishingOnSpeaker) false else {
                         audio.playbackParams = android.media.PlaybackParams().allowDefaults().setSpeed(1f).setPitch(1f)
-                        audio.playbackHeadPosition == 0
+                        if (Alpha20.continuous) routeId != null && routeId == audio.routedDevice?.id &&
+                            tail < Int.MAX_VALUE else audio.playbackHeadPosition == 0
                     }
                 }.getOrDefault(false)
                 val manager = warmManager
@@ -758,7 +832,9 @@ class PhoneDubber(context: Context, provider: ProfessionalVoiceProvider? = null)
                     if (reset && finishingOnSpeaker && manager != null && key != null && active() &&
                         Services.settings.experimentalReadyWarmAudio &&
                         runCatching { stamp == outputStamp(manager) }.getOrDefault(false)) {
-                        val token = readyWarm.keep(key, audio)
+                        val idle = if (Alpha20.continuous) IdleTrack(audio, tail, routeId)
+                            else IdleTrack(audio, 0, null)
+                        val token = readyWarm.keep(key, idle)
                         warmExpiry.postDelayed({ readyWarm.expire(token) }, 2_500L)
                         true
                     } else false

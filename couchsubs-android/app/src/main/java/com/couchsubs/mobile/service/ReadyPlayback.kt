@@ -65,6 +65,7 @@ internal class ReadyPlayback(
             session.select(next.pack, next.hybrid, next.index)
             if (session.epoch == before) session.interrupt()
         }
+        next.pack?.assets?.values?.firstOrNull()?.let { dubber().primeReady(it.rate) }
         return true
     }
 
